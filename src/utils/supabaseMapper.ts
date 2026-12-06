@@ -54,7 +54,7 @@ export function validateSupabaseConfig(
     };
   }
 
-  if (trimmedKey.length < 20) {
+  if (trimmedKey.length < 10 && !trimmedKey.startsWith('sb_publishable_')) {
     return {
       valid: false,
       normalizedUrl,
