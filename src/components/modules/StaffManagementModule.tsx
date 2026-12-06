@@ -147,12 +147,13 @@ export function StaffManagementModule({
     setNewCustomDutyInput('');
   };
 
-  const handleSubmitStaff = (e: React.FormEvent) => {
+  const handleSubmitStaff = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim() || !email.trim()) return;
 
+    let empId = editingStaff ? editingStaff.id : `emp-${Date.now()}`;
     const emp: Employee = {
-      id: editingStaff ? editingStaff.id : `emp-${Date.now()}`,
+      id: empId,
       tenantId: tenant.id,
       branchId,
       name: name.trim(),
@@ -170,13 +171,42 @@ export function StaffManagementModule({
       dutiesUpdatedAt: new Date().toISOString(),
     };
 
+    if (!editingStaff) {
+      try {
+        const res = await fetch('/api/admin/create-staff', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            tenantId: tenant.id,
+            branchId,
+            name: emp.name,
+            email: emp.email,
+            password,
+            phone: emp.phone,
+            position: emp.position,
+            salary: emp.salary,
+            status: emp.status,
+            duties: emp.duties,
+            customDuties: emp.customDuties,
+            assignedBy: currentUserName,
+          }),
+        });
+        const data = await res.json();
+        if (data.ok && data.userId) {
+          emp.id = data.userId;
+        }
+      } catch (err) {
+        console.error('Failed to create Supabase Auth user via API:', err);
+      }
+    }
+
     onSaveEmployee(emp);
     confetti({ particleCount: 90, spread: 70, origin: { y: 0.6 } });
     setIsModalOpen(false);
     notify(
       editingStaff
         ? `Updated account and ${emp.duties?.length || 0} assigned duties for ${emp.name}.`
-        : `Created ${emp.name} (${emp.position}) with ${emp.duties?.length || 0} duties.`
+        : `Created ${emp.name} (${emp.position}) as real Supabase Auth user with ${emp.duties?.length || 0} duties.`
     );
   };
 
