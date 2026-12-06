@@ -1,0 +1,63 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  body {
+    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    background-color: #f3f2ee;
+    color: #0f172a;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .dark body {
+    background-color: #090d11;
+    color: #f1f5f9;
+  }
+
+  .font-mono {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+}
+
+.dot-matrix-hero {
+  background-image: radial-gradient(rgba(255, 255, 255, 0.16) 1.25px, transparent 1.25px);
+  background-size: 16px 16px;
+}
+
+.dot-matrix-card {
+  background-color: #ffffff;
+  background-image: radial-gradient(rgba(15, 23, 42, 0.045) 1.15px, transparent 1.15px);
+  background-size: 16px 16px;
+}
+
+.dark .dot-matrix-card {
+  background-color: #111820;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.05) 1.15px, transparent 1.15px);
+  background-size: 16px 16px;
+}
+
+@media print {
+  body.printing-labels * {
+    visibility: hidden !important;
+  }
+
+  body.printing-labels #label-print-sheet,
+  body.printing-labels #label-print-sheet * {
+    visibility: visible !important;
+  }
+
+  body.printing-labels #label-print-sheet {
+    position: absolute !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 100% !important;
+    padding: 8mm !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  .print-label-card {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}

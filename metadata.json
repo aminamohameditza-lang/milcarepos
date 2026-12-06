@@ -1,0 +1,6 @@
+{
+  "name": "BizVanguard Global SaaS",
+  "description": "Production-ready multi-tenant SaaS Business Management System with English & Swahili support, multi-branch POS, inventory, CRM, HR, and offline PWA capabilities.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
