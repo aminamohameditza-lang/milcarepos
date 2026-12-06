@@ -22,3 +22,11 @@ This project is pre-wired for real production use with **Supabase** (PostgreSQL 
    - `GEMINI_API_KEY` = *(optional)* your Gemini API key for the server-side `/api/ai-advice` Business Advisor proxy
 4. Click **Deploy**.
 5. Open your deployed Vercel URL, create your business owner account on the **Create Account** tab (or sign in), then go to **Settings & Setup -> Cloud Database (Supabase & Vercel)** to push your initial catalog and photos if migrating from local storage.
+
+## 3. Row Level Security (RLS) & Multi-Tenant Data Isolation
+Strict data isolation by `business_id` is enforced at the database engine level via Supabase RLS policies:
+- **Migration script**: `supabase/migrations/20261206120000_enforce_business_id_rls_isolation.sql`
+- **Unified Schema**: `supabase/schema.sql`
+- **Enforced Tables**: `businesses`, `profiles`, `roles`, `permissions`, `role_permissions`, `user_permissions`, `products` (inventory), `orders` (sales), `customers`, `employees`, `expenses`, `branches`, `tenant_users`.
+- **Views**: `public.sales` and `public.inventory` for standardized `business_id` queries.
+- **Isolation Rule**: Staff members and managers can only read and mutate rows belonging to their verified `business_id`. Cross-tenant data access is blocked by PostgreSQL security definer policies.

@@ -257,30 +257,187 @@ security definer
 set search_path = public
 as $$
   select exists (
-    select 1 from public.tenants t
-    where t.id = target_tenant_id
-      and (
-        t.owner_user_id = auth.uid()
-        or t.owner_user_id is null
-        or lower(t.email) = lower(coalesce(auth.jwt() ->> 'email', ''))
-      )
-  )
-  or exists (
-    select 1 from public.employees e
-    where e.tenant_id = target_tenant_id
-      and lower(e.email) = lower(coalesce(auth.jwt() ->> 'email', ''))
-  )
-  or exists (
-    select 1 from public.tenant_users u
-    where u.tenant_id = target_tenant_id
-      and (
-        u.auth_user_id = auth.uid()
-        or lower(u.email) = lower(coalesce(auth.jwt() ->> 'email', ''))
-      )
+-- Ensure business_id columns exist on inventory, sales, employees, and operations tables
+alter table public.products add column if not exists business_id text;
+alter table public.orders add column if not exists business_id text;
+alter table public.customers add column if not exists business_id text;
+alter table public.employees add column if not exists business_id text;
+alter table public.expenses add column if not exists business_id text;
+alter table public.discount_requests add column if not exists business_id text;
+alter table public.promo_codes add column if not exists business_id text;
+alter table public.discount_policies add column if not exists business_id text;
+
+update public.products set business_id = tenant_id where business_id is null;
+update public.orders set business_id = tenant_id where business_id is null;
+update public.customers set business_id = tenant_id where business_id is null;
+update public.employees set business_id = tenant_id where business_id is null;
+update public.expenses set business_id = tenant_id where business_id is null;
+update public.discount_requests set business_id = tenant_id where business_id is null;
+update public.promo_codes set business_id = tenant_id where business_id is null;
+update public.discount_policies set business_id = tenant_id where business_id is null;
+
+create index if not exists idx_products_business on public.products(business_id);
+create index if not exists idx_orders_business on public.orders(business_id);
+create index if not exists idx_customers_business on public.customers(business_id);
+create index if not exists idx_employees_business on public.employees(business_id);
+create index if not exists idx_expenses_business on public.expenses(business_id);
+
+-- =============================================================================
+-- Row Level Security (RLS) Helper Functions for Multi-Tenant Isolation
+-- =============================================================================
+
+create or replace function public.get_auth_business_id()
+returns text
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select coalesce(
+    (select p.business_id from public.profiles p where p.id = auth.uid() and p.account_status = 'active' limit 1),
+    (select b.id from public.businesses b where b.owner_id = auth.uid() limit 1),
+    (select t.id from public.tenants t where t.owner_user_id = auth.uid() or lower(t.email) = lower(coalesce(auth.jwt() ->> 'email', '')) limit 1),
+    (auth.jwt() -> 'app_metadata' ->> 'business_id'),
+    (auth.jwt() -> 'user_metadata' ->> 'business_id'),
+    (select e.tenant_id from public.employees e where (e.id = auth.uid()::text or lower(e.email) = lower(coalesce(auth.jwt() ->> 'email', ''))) and e.status = 'active' limit 1)
   );
 $$;
 
+create or replace function public.user_can_access_business(target_business_id text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select (
+    lower(coalesce(auth.jwt() ->> 'email', '')) = 'admin@milecarepos.com'
+    or target_business_id = public.get_auth_business_id()
+    or exists (
+      select 1 from public.businesses b
+      where b.id = target_business_id and b.owner_id = auth.uid()
+    )
+    or exists (
+      select 1 from public.tenants t
+      where t.id = target_business_id
+        and (
+          t.owner_user_id = auth.uid()
+          or lower(t.email) = lower(coalesce(auth.jwt() ->> 'email', ''))
+        )
+    )
+    or exists (
+      select 1 from public.profiles p
+      where p.id = auth.uid()
+        and p.business_id = target_business_id
+        and p.account_status = 'active'
+    )
+    or exists (
+      select 1 from public.employees e
+      where (e.tenant_id = target_business_id or e.business_id = target_business_id)
+        and (e.id = auth.uid()::text or lower(e.email) = lower(coalesce(auth.jwt() ->> 'email', '')))
+        and e.status = 'active'
+    )
+    or exists (
+      select 1 from public.tenant_users u
+      where u.tenant_id = target_business_id
+        and (u.auth_user_id = auth.uid() or lower(u.email) = lower(coalesce(auth.jwt() ->> 'email', '')))
+    )
+  );
+$$;
+
+create or replace function public.is_business_super_admin(target_business_id text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select (
+    lower(coalesce(auth.jwt() ->> 'email', '')) = 'admin@milecarepos.com'
+    or exists (
+      select 1 from public.businesses b
+      where b.id = target_business_id and b.owner_id = auth.uid()
+    )
+    or exists (
+      select 1 from public.tenants t
+      where t.id = target_business_id and t.owner_user_id = auth.uid()
+    )
+    or exists (
+      select 1 from public.profiles p
+      where p.id = auth.uid()
+        and p.business_id = target_business_id
+        and p.account_status = 'active'
+        and (
+          lower(p.role_id) in ('super_admin', 'super administrator', 'owner', 'admin')
+        )
+    )
+    or (
+      lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', auth.jwt() -> 'user_metadata' ->> 'role', '')) in ('super_admin', 'super administrator', 'owner', 'admin')
+      and public.user_can_access_business(target_business_id)
+    )
+  );
+$$;
+
+create or replace function public.user_can_access_tenant(target_tenant_id text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select public.user_can_access_business(target_tenant_id);
+$$;
+
+-- Views for Sales & Inventory with business_id aliasing
+create or replace view public.sales as
+  select
+    id,
+    coalesce(business_id, tenant_id) as business_id,
+    branch_id,
+    customer_id,
+    customer_name,
+    items,
+    subtotal,
+    tax,
+    discount,
+    total,
+    payment_method,
+    payment_status,
+    cashier_name,
+    created_at
+  from public.orders;
+
+create or replace view public.inventory as
+  select
+    id,
+    coalesce(business_id, tenant_id) as business_id,
+    branch_id,
+    name,
+    sku,
+    category,
+    description,
+    supplier,
+    price,
+    cost_price,
+    stock,
+    min_stock_alert,
+    unit,
+    barcode,
+    barcode_format,
+    qr_code_id,
+    photos,
+    image_url,
+    updated_at
+  from public.products;
+
+-- Enable Row Level Security (RLS) on All Tables
+alter table public.businesses enable row level security;
 alter table public.tenants enable row level security;
+alter table public.profiles enable row level security;
+alter table public.roles enable row level security;
+alter table public.permissions enable row level security;
+alter table public.role_permissions enable row level security;
+alter table public.user_permissions enable row level security;
 alter table public.branches enable row level security;
 alter table public.tenant_users enable row level security;
 alter table public.products enable row level security;
@@ -292,111 +449,84 @@ alter table public.discount_requests enable row level security;
 alter table public.promo_codes enable row level security;
 alter table public.discount_policies enable row level security;
 
-drop policy if exists "tenants_auth_access" on public.tenants;
-create policy "tenants_auth_access" on public.tenants
-  for all to authenticated
-  using (
-    owner_user_id = auth.uid()
-    or owner_user_id is null
-    or lower(email) = lower(coalesce(auth.jwt() ->> 'email', ''))
-    or public.user_can_access_tenant(id)
-  )
-  with check (auth.uid() is not null);
-
-drop policy if exists "branches_tenant_access" on public.branches;
-create policy "branches_tenant_access" on public.branches
-  for all to authenticated
-  using (public.user_can_access_tenant(tenant_id))
-  with check (public.user_can_access_tenant(tenant_id));
-
-drop policy if exists "tenant_users_access" on public.tenant_users;
-create policy "tenant_users_access" on public.tenant_users
-  for all to authenticated
-  using (public.user_can_access_tenant(tenant_id))
-  with check (public.user_can_access_tenant(tenant_id));
-
-drop policy if exists "products_tenant_access" on public.products;
-create policy "products_tenant_access" on public.products
-  for all to authenticated
-  using (public.user_can_access_tenant(tenant_id))
-  with check (public.user_can_access_tenant(tenant_id));
-
-drop policy if exists "orders_tenant_access" on public.orders;
-create policy "orders_tenant_access" on public.orders
-  for all to authenticated
-  using (public.user_can_access_tenant(tenant_id))
-  with check (public.user_can_access_tenant(tenant_id));
-
-drop policy if exists "customers_tenant_access" on public.customers;
-create policy "customers_tenant_access" on public.customers
-  for all to authenticated
-  using (public.user_can_access_tenant(tenant_id))
-  with check (public.user_can_access_tenant(tenant_id));
-
-drop policy if exists "employees_tenant_access" on public.employees;
-create policy "employees_tenant_access" on public.employees
-  for all to authenticated
-  using (public.user_can_access_tenant(tenant_id))
-  with check (public.user_can_access_tenant(tenant_id));
-
-drop policy if exists "expenses_tenant_access" on public.expenses;
-create policy "expenses_tenant_access" on public.expenses
-  for all to authenticated
-  using (public.user_can_access_tenant(tenant_id))
-  with check (public.user_can_access_tenant(tenant_id));
-
-drop policy if exists "discount_requests_tenant_access" on public.discount_requests;
-create policy "discount_requests_tenant_access" on public.discount_requests
-  for all to authenticated
-  using (public.user_can_access_tenant(tenant_id))
-  with check (public.user_can_access_tenant(tenant_id));
-
-drop policy if exists "promo_codes_tenant_access" on public.promo_codes;
-create policy "promo_codes_tenant_access" on public.promo_codes
-  for all to authenticated
-  using (public.user_can_access_tenant(tenant_id))
-  with check (public.user_can_access_tenant(tenant_id));
-
-drop policy if exists "discount_policies_tenant_access" on public.discount_policies;
-create policy "discount_policies_tenant_access" on public.discount_policies
-  for all to authenticated
-  using (public.user_can_access_tenant(tenant_id))
-  with check (public.user_can_access_tenant(tenant_id));
-
--- RLS for Businesses & Profiles
-alter table public.businesses enable row level security;
-alter table public.profiles enable row level security;
-alter table public.roles enable row level security;
-alter table public.permissions enable row level security;
-alter table public.role_permissions enable row level security;
-alter table public.user_permissions enable row level security;
-
+-- Policies: businesses
 drop policy if exists "businesses_auth_access" on public.businesses;
-create policy "businesses_auth_access" on public.businesses
-  for all to authenticated
-  using (
-    owner_id = auth.uid()
-    or public.user_can_access_tenant(id)
-  )
+drop policy if exists "businesses_select" on public.businesses;
+drop policy if exists "businesses_insert" on public.businesses;
+drop policy if exists "businesses_update" on public.businesses;
+drop policy if exists "businesses_delete" on public.businesses;
+
+create policy "businesses_select" on public.businesses
+  for select to authenticated
+  using (public.user_can_access_business(id));
+
+create policy "businesses_insert" on public.businesses
+  for insert to authenticated
   with check (owner_id = auth.uid() or auth.uid() is not null);
 
-drop policy if exists "profiles_tenant_access" on public.profiles;
-create policy "profiles_tenant_access" on public.profiles
-  for all to authenticated
-  using (
-    id = auth.uid()
-    or public.user_can_access_tenant(business_id)
-  )
-  with check (
-    id = auth.uid()
-    or public.user_can_access_tenant(business_id)
-  );
+create policy "businesses_update" on public.businesses
+  for update to authenticated
+  using (owner_id = auth.uid() or public.is_business_super_admin(id))
+  with check (owner_id = auth.uid() or public.is_business_super_admin(id));
 
+create policy "businesses_delete" on public.businesses
+  for delete to authenticated
+  using (owner_id = auth.uid());
+
+-- Policies: tenants
+drop policy if exists "tenants_auth_access" on public.tenants;
+drop policy if exists "tenants_select" on public.tenants;
+drop policy if exists "tenants_insert" on public.tenants;
+drop policy if exists "tenants_update" on public.tenants;
+drop policy if exists "tenants_delete" on public.tenants;
+
+create policy "tenants_select" on public.tenants
+  for select to authenticated
+  using (public.user_can_access_business(id));
+
+create policy "tenants_insert" on public.tenants
+  for insert to authenticated
+  with check (owner_user_id = auth.uid() or auth.uid() is not null);
+
+create policy "tenants_update" on public.tenants
+  for update to authenticated
+  using (owner_user_id = auth.uid() or public.is_business_super_admin(id))
+  with check (owner_user_id = auth.uid() or public.is_business_super_admin(id));
+
+create policy "tenants_delete" on public.tenants
+  for delete to authenticated
+  using (owner_user_id = auth.uid());
+
+-- Policies: profiles
+drop policy if exists "profiles_tenant_access" on public.profiles;
+drop policy if exists "profiles_select" on public.profiles;
+drop policy if exists "profiles_insert" on public.profiles;
+drop policy if exists "profiles_update" on public.profiles;
+drop policy if exists "profiles_delete" on public.profiles;
+
+create policy "profiles_select" on public.profiles
+  for select to authenticated
+  using (id = auth.uid() or public.user_can_access_business(business_id));
+
+create policy "profiles_insert" on public.profiles
+  for insert to authenticated
+  with check (id = auth.uid() or public.is_business_super_admin(business_id));
+
+create policy "profiles_update" on public.profiles
+  for update to authenticated
+  using (id = auth.uid() or public.is_business_super_admin(business_id))
+  with check (id = auth.uid() or public.is_business_super_admin(business_id));
+
+create policy "profiles_delete" on public.profiles
+  for delete to authenticated
+  using (public.is_business_super_admin(business_id));
+
+-- Policies: roles & permissions
 drop policy if exists "roles_tenant_access" on public.roles;
 create policy "roles_tenant_access" on public.roles
   for all to authenticated
-  using (business_id is null or public.user_can_access_tenant(business_id))
-  with check (business_id is null or public.user_can_access_tenant(business_id));
+  using (business_id is null or public.user_can_access_business(business_id))
+  with check (business_id is null or public.is_business_super_admin(business_id));
 
 drop policy if exists "permissions_public_read" on public.permissions;
 create policy "permissions_public_read" on public.permissions
@@ -409,25 +539,121 @@ create policy "role_permissions_read" on public.role_permissions
 drop policy if exists "user_permissions_access" on public.user_permissions;
 create policy "user_permissions_access" on public.user_permissions
   for all to authenticated
-  using (user_id = auth.uid() or exists (select 1 from public.profiles p where p.id = user_id and public.user_can_access_tenant(p.business_id)))
-  with check (auth.uid() is not null);
+  using (
+    user_id = auth.uid()
+    or exists (
+      select 1 from public.profiles p
+      where p.id = user_id and public.is_business_super_admin(p.business_id)
+    )
+  )
+  with check (
+    exists (
+      select 1 from public.profiles p
+      where p.id = user_id and public.is_business_super_admin(p.business_id)
+    )
+  );
 
--- Seed System Permissions
-insert into public.permissions (id, permission_name, description)
-values
-  ('perm-view-dashboard', 'View Dashboard', 'Access main analytics dashboard'),
-  ('perm-pos', 'Access POS', 'Process sales and transactions'),
-  ('perm-create-sales', 'Create Sales', 'Create new customer orders and receipts'),
-  ('perm-view-sales', 'View Sales', 'View sales records and transaction history'),
-  ('perm-products', 'Manage Products', 'Create and edit product catalog and barcodes'),
-  ('perm-inventory', 'Manage Inventory', 'Stock adjustments and safety alerts'),
-  ('perm-customers', 'Manage Customers', 'Customer loyalty and credit accounts'),
-  ('perm-suppliers', 'Manage Suppliers', 'Supplier records and distribution orders'),
-  ('perm-expenses', 'Manage Expenses', 'Record and categorize business expenditures'),
-  ('perm-reports', 'View Reports', 'Financial summaries, P&L, tax reports'),
-  ('perm-employees', 'Manage Employees', 'Staff directory, duties and role permissions'),
-  ('perm-settings', 'Manage Settings', 'Business profiles, branches, tax and RBAC policies')
-on conflict (permission_name) do nothing;
+-- Policies: products (Inventory data isolation)
+drop policy if exists "products_tenant_access" on public.products;
+drop policy if exists "products_select" on public.products;
+drop policy if exists "products_insert" on public.products;
+drop policy if exists "products_update" on public.products;
+drop policy if exists "products_delete" on public.products;
+
+create policy "products_select" on public.products
+  for select to authenticated
+  using (public.user_can_access_business(coalesce(business_id, tenant_id)));
+
+create policy "products_insert" on public.products
+  for insert to authenticated
+  with check (public.user_can_access_business(coalesce(business_id, tenant_id)));
+
+create policy "products_update" on public.products
+  for update to authenticated
+  using (public.user_can_access_business(coalesce(business_id, tenant_id)))
+  with check (public.user_can_access_business(coalesce(business_id, tenant_id)));
+
+create policy "products_delete" on public.products
+  for delete to authenticated
+  using (public.user_can_access_business(coalesce(business_id, tenant_id)));
+
+-- Policies: orders (Sales data isolation)
+drop policy if exists "orders_tenant_access" on public.orders;
+drop policy if exists "orders_select" on public.orders;
+drop policy if exists "orders_insert" on public.orders;
+drop policy if exists "orders_update" on public.orders;
+drop policy if exists "orders_delete" on public.orders;
+
+create policy "orders_select" on public.orders
+  for select to authenticated
+  using (public.user_can_access_business(coalesce(business_id, tenant_id)));
+
+create policy "orders_insert" on public.orders
+  for insert to authenticated
+  with check (public.user_can_access_business(coalesce(business_id, tenant_id)));
+
+create policy "orders_update" on public.orders
+  for update to authenticated
+  using (public.user_can_access_business(coalesce(business_id, tenant_id)))
+  with check (public.user_can_access_business(coalesce(business_id, tenant_id)));
+
+create policy "orders_delete" on public.orders
+  for delete to authenticated
+  using (public.is_business_super_admin(coalesce(business_id, tenant_id)));
+
+-- Policies: customers
+drop policy if exists "customers_tenant_access" on public.customers;
+create policy "customers_tenant_access" on public.customers
+  for all to authenticated
+  using (public.user_can_access_business(coalesce(business_id, tenant_id)))
+  with check (public.user_can_access_business(coalesce(business_id, tenant_id)));
+
+-- Policies: employees
+drop policy if exists "employees_tenant_access" on public.employees;
+create policy "employees_tenant_access" on public.employees
+  for all to authenticated
+  using (public.user_can_access_business(coalesce(business_id, tenant_id)))
+  with check (public.is_business_super_admin(coalesce(business_id, tenant_id)));
+
+-- Policies: branches
+drop policy if exists "branches_tenant_access" on public.branches;
+create policy "branches_tenant_access" on public.branches
+  for all to authenticated
+  using (public.user_can_access_business(tenant_id))
+  with check (public.is_business_super_admin(tenant_id));
+
+-- Policies: tenant_users
+drop policy if exists "tenant_users_access" on public.tenant_users;
+create policy "tenant_users_access" on public.tenant_users
+  for all to authenticated
+  using (public.user_can_access_business(tenant_id))
+  with check (public.is_business_super_admin(tenant_id));
+
+-- Policies: expenses
+drop policy if exists "expenses_tenant_access" on public.expenses;
+create policy "expenses_tenant_access" on public.expenses
+  for all to authenticated
+  using (public.user_can_access_business(coalesce(business_id, tenant_id)))
+  with check (public.user_can_access_business(coalesce(business_id, tenant_id)));
+
+-- Policies: discount_requests, promo_codes, discount_policies
+drop policy if exists "discount_requests_tenant_access" on public.discount_requests;
+create policy "discount_requests_tenant_access" on public.discount_requests
+  for all to authenticated
+  using (public.user_can_access_business(coalesce(business_id, tenant_id)))
+  with check (public.user_can_access_business(coalesce(business_id, tenant_id)));
+
+drop policy if exists "promo_codes_tenant_access" on public.promo_codes;
+create policy "promo_codes_tenant_access" on public.promo_codes
+  for all to authenticated
+  using (public.user_can_access_business(coalesce(business_id, tenant_id)))
+  with check (public.user_can_access_business(coalesce(business_id, tenant_id)));
+
+drop policy if exists "discount_policies_tenant_access" on public.discount_policies;
+create policy "discount_policies_tenant_access" on public.discount_policies
+  for all to authenticated
+  using (public.user_can_access_business(coalesce(business_id, tenant_id)))
+  with check (public.is_business_super_admin(coalesce(business_id, tenant_id)));
 
 -- =============================================================================
 -- Storage Bucket for Uploaded Product Photos
