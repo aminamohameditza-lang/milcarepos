@@ -1,6 +1,14 @@
+import type { User } from '@supabase/supabase-js';
 import { getTenants, getEmployees } from './db';
 import { resolveEmployeeDuties } from '../utils/staffDuties';
-import { getSupabaseClient } from './supabaseClient';
+import { getSupabaseClient, isSupabaseConfigured } from './supabaseClient';
+import {
+  validateSignInInput,
+  validateSignUpInput,
+  validateEmailFormat,
+  isDuplicateSignUpResponse,
+  normalizeSupabaseAuthError,
+} from '../utils/authValidation';
 
 export interface AuthenticatedUser {
   id: string;
@@ -12,256 +20,236 @@ export interface AuthenticatedUser {
   branchId: string;
   permissions: string[];
   customDuties?: string[];
-  authProvider?: 'local' | 'supabase';
+  authProvider: 'supabase';
 }
 
-export function resolveAuthenticatedUserByEmail(
-  email: string,
-  options?: { overrideId?: string; overrideName?: string; authProvider?: 'local' | 'supabase' }
-): AuthenticatedUser {
-  const cleanEmail = email.trim().toLowerCase();
-  const provider = options?.authProvider || 'local';
+export function resolveAuthenticatedUserFromSupabaseUser(supaUser: User): AuthenticatedUser {
+  const cleanEmail = (supaUser.email || '').trim().toLowerCase();
+  const metadataName =
+    (supaUser.user_metadata?.full_name as string | undefined)?.trim() ||
+    (supaUser.user_metadata?.name as string | undefined)?.trim();
 
-  // 1. Check if Super Administrator
-  if (cleanEmail.includes('superadmin') || cleanEmail === 'admin@milecarepos.com' || cleanEmail === 'admin@milemarket.com') {
+  const tenants = getTenants();
+
+  // 1. Exact platform super-admin account check
+  if (cleanEmail === 'admin@milecarepos.com') {
     return {
-      id: options?.overrideId || 'sa-01',
-      name: options?.overrideName || 'Platform Super Admin',
+      id: supaUser.id,
+      name: metadataName || 'Platform Super Admin',
       email: cleanEmail,
       accountType: 'super_admin',
       role: 'Super Administrator',
       tenantId: 'platform-global',
       branchId: 'global',
       permissions: ['all_tenants', 'platform_settings', 'billing', 'audit_logs'],
-      authProvider: provider,
+      authProvider: 'supabase',
     };
   }
 
-  // 2. Check if Business Owner (explicit owner emails or tenant email match)
-  const tenants = getTenants();
-  const matchedOwnerTenant = tenants.find((t) => t.email.toLowerCase() === cleanEmail);
-  if (
-    matchedOwnerTenant ||
-    cleanEmail.includes('amina') ||
-    cleanEmail.includes('owner') ||
-    cleanEmail.includes('baraka')
-  ) {
-    return {
-      id: options?.overrideId || 'owner-01',
-      name: options?.overrideName || 'AMINA MOHAMEDI',
-      email: cleanEmail,
-      accountType: 'business_owner',
-      role: 'General Manager',
-      tenantId: matchedOwnerTenant?.id || tenants[0]?.id || 't-1',
-      branchId: 'all',
-      permissions: ['all_modules', 'manage_staff', 'view_financials', 'approve_discounts', 'manage_branches'],
-      authProvider: provider,
-    };
-  }
-
-  // 3. Check registered Staff / Employees in DB (supports custom duties assigned by Super Admin)
+  // 2. Exact match against registered staff/employee emails in active tenants
   for (const tenant of tenants) {
     const employees = getEmployees(tenant.id);
-    const foundEmp = employees.find((e) => {
-      const empEmail = e.email.toLowerCase();
-      if (empEmail === cleanEmail) return true;
-      if ((cleanEmail === 'neema@milecarepos.co.tz' || cleanEmail === 'neema@milemarket.co.tz') && (empEmail === 'neema@dukakuu.co.tz' || empEmail === 'neema@milemarket.co.tz')) return true;
-      if ((cleanEmail === 'keeper@milecarepos.co.tz' || cleanEmail === 'keeper@milemarket.co.tz') && e.position.toLowerCase().includes('keeper')) return true;
-      return false;
-    });
-
+    const foundEmp = employees.find((e) => e.email.trim().toLowerCase() === cleanEmail);
     if (foundEmp) {
       return {
-        id: foundEmp.id,
-        name: options?.overrideName || foundEmp.name,
-        email: foundEmp.email,
+        id: supaUser.id,
+        name: metadataName || foundEmp.name,
+        email: cleanEmail,
         accountType: 'staff',
         role: foundEmp.position,
         tenantId: tenant.id,
         branchId: foundEmp.branchId,
         permissions: resolveEmployeeDuties(foundEmp),
         customDuties: foundEmp.customDuties || [],
-        authProvider: provider,
+        authProvider: 'supabase',
       };
     }
   }
 
-  // Default fallback for quick-test Cashier Neema
-  if (cleanEmail.includes('neema') || cleanEmail.includes('cashier')) {
-    return {
-      id: options?.overrideId || 'emp-cashier-1',
-      name: options?.overrideName || 'Neema Kassim',
-      email: cleanEmail,
-      accountType: 'staff',
-      role: 'Cashier',
-      tenantId: 't-1',
-      branchId: 'b-1',
-      permissions: ['dashboard', 'pos', 'sync'],
-      customDuties: [],
-      authProvider: provider,
-    };
-  }
-
-  if (cleanEmail.includes('keeper') || cleanEmail.includes('juma')) {
-    return {
-      id: options?.overrideId || 'emp-keeper-1',
-      name: options?.overrideName || 'Juma Ally',
-      email: cleanEmail,
-      accountType: 'staff',
-      role: 'Store Keeper',
-      tenantId: 't-1',
-      branchId: 'b-1',
-      permissions: ['dashboard', 'inventory', 'sync'],
-      customDuties: [],
-      authProvider: provider,
-    };
-  }
-
-  // Registered Supabase business owner / creator defaults to General Manager for their workspace
-  if (provider === 'supabase') {
-    return {
-      id: options?.overrideId || `sb-${Date.now()}`,
-      name: options?.overrideName || cleanEmail.split('@')[0] || 'Business Owner',
-      email: cleanEmail,
-      accountType: 'business_owner',
-      role: 'General Manager',
-      tenantId: tenants[0]?.id || 't-1',
-      branchId: 'all',
-      permissions: ['all_modules', 'manage_staff', 'view_financials', 'approve_discounts', 'manage_branches'],
-      authProvider: 'supabase',
-    };
-  }
-
-  // Default generic local staff account
+  // 3. Exact match against tenant owner email or default business owner for verified Supabase user
+  const matchedOwnerTenant = tenants.find((t) => t.email.trim().toLowerCase() === cleanEmail);
   return {
-    id: options?.overrideId || 'emp-default',
-    name: options?.overrideName || 'Staff Member',
+    id: supaUser.id,
+    name: metadataName || cleanEmail.split('@')[0] || 'Business Owner',
     email: cleanEmail,
-    accountType: 'staff',
-    role: 'Sales Person',
-    tenantId: 't-1',
-    branchId: 'b-1',
-    permissions: ['dashboard', 'pos', 'crm', 'sync'],
-    customDuties: [],
-    authProvider: 'local',
+    accountType: 'business_owner',
+    role: 'General Manager',
+    tenantId: matchedOwnerTenant?.id || tenants[0]?.id || 't-1',
+    branchId: 'all',
+    permissions: ['all_modules', 'manage_staff', 'view_financials', 'approve_discounts', 'manage_branches'],
+    authProvider: 'supabase',
   };
-}
-
-export function authenticateUser(email: string, _password?: string): AuthenticatedUser {
-  return resolveAuthenticatedUserByEmail(email, { authProvider: 'local' });
 }
 
 export async function signInWithSupabaseAuth(
   email: string,
   password: string
 ): Promise<{ ok: boolean; user?: AuthenticatedUser; error?: string }> {
-  const client = getSupabaseClient();
-  if (!client) {
-    return { ok: false, error: 'Supabase is not configured.' };
-  }
-
-  const { data, error } = await client.auth.signInWithPassword({
-    email: email.trim(),
-    password,
-  });
-
-  if (error || !data.user) {
+  if (!isSupabaseConfigured()) {
     return {
       ok: false,
-      error: error?.message || 'Invalid email or password.',
+      error: 'Supabase Authentication is not configured. Please check environment variables.',
     };
   }
 
-  const fullName =
-    (data.user.user_metadata?.full_name as string | undefined) ||
-    (data.user.user_metadata?.name as string | undefined);
+  const validation = validateSignInInput({ email, password });
+  if (!validation.valid) {
+    return { ok: false, error: validation.error };
+  }
 
-  return {
-    ok: true,
-    user: resolveAuthenticatedUserByEmail(data.user.email || email, {
-      overrideId: data.user.id,
-      overrideName: fullName,
-      authProvider: 'supabase',
-    }),
-  };
+  const client = getSupabaseClient();
+  if (!client) {
+    return { ok: false, error: 'Unable to initialize Supabase Authentication client.' };
+  }
+
+  try {
+    const { data, error } = await client.auth.signInWithPassword({
+      email: validation.normalizedEmail,
+      password,
+    });
+
+    if (error || !data.user || !data.session) {
+      return {
+        ok: false,
+        error: normalizeSupabaseAuthError(error?.message, 'signin'),
+      };
+    }
+
+    return {
+      ok: true,
+      user: resolveAuthenticatedUserFromSupabaseUser(data.user),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: normalizeSupabaseAuthError(err instanceof Error ? err.message : null, 'signin'),
+    };
+  }
 }
 
 export async function signUpWithSupabaseAuth(
   email: string,
   password: string,
-  fullName: string
+  fullName: string,
+  confirmPassword?: string
 ): Promise<{
   ok: boolean;
   user?: AuthenticatedUser;
   needsEmailConfirmation?: boolean;
+  email?: string;
   error?: string;
 }> {
+  if (!isSupabaseConfigured()) {
+    return {
+      ok: false,
+      error: 'Supabase Authentication is not configured. Please check environment variables.',
+    };
+  }
+
+  const validation = validateSignUpInput({
+    fullName,
+    email,
+    password,
+    confirmPassword,
+  });
+  if (!validation.valid) {
+    return { ok: false, error: validation.error };
+  }
+
   const client = getSupabaseClient();
   if (!client) {
-    return { ok: false, error: 'Supabase is not configured.' };
+    return { ok: false, error: 'Unable to initialize Supabase Authentication client.' };
   }
 
-  const { data, error } = await client.auth.signUp({
-    email: email.trim(),
-    password,
-    options: {
-      data: {
-        full_name: fullName.trim(),
+  try {
+    const { data, error } = await client.auth.signUp({
+      email: validation.normalizedEmail,
+      password,
+      options: {
+        data: {
+          full_name: fullName.trim(),
+        },
+        emailRedirectTo: typeof window !== 'undefined' ? window.location.origin : undefined,
       },
-      emailRedirectTo: typeof window !== 'undefined' ? window.location.origin : undefined,
-    },
-  });
+    });
 
-  if (error) {
-    return { ok: false, error: error.message };
-  }
+    if (error) {
+      return {
+        ok: false,
+        error: normalizeSupabaseAuthError(error.message, 'signup'),
+      };
+    }
 
-  if (data.user && !data.session) {
+    // Supabase returns a user with empty identities[] when email already exists and confirmation is on
+    if (isDuplicateSignUpResponse(data)) {
+      return {
+        ok: false,
+        error: 'An account with this email already exists. Please sign in instead.',
+      };
+    }
+
+    if (data.user && !data.session) {
+      return {
+        ok: true,
+        needsEmailConfirmation: true,
+        email: validation.normalizedEmail,
+      };
+    }
+
+    if (data.user && data.session) {
+      return {
+        ok: true,
+        user: resolveAuthenticatedUserFromSupabaseUser(data.user),
+      };
+    }
+
+    return { ok: false, error: 'Unable to complete registration. Please try again.' };
+  } catch (err) {
     return {
-      ok: true,
-      needsEmailConfirmation: true,
+      ok: false,
+      error: normalizeSupabaseAuthError(err instanceof Error ? err.message : null, 'signup'),
     };
   }
-
-  if (data.user && data.session) {
-    return {
-      ok: true,
-      user: resolveAuthenticatedUserByEmail(data.user.email || email, {
-        overrideId: data.user.id,
-        overrideName: fullName.trim() || undefined,
-        authProvider: 'supabase',
-      }),
-    };
-  }
-
-  return { ok: false, error: 'Unable to complete registration.' };
 }
 
 export async function sendSupabasePasswordReset(
   email: string
 ): Promise<{ ok: boolean; error?: string }> {
+  const emailCheck = validateEmailFormat(email);
+  if (!emailCheck.valid) {
+    return { ok: false, error: emailCheck.error };
+  }
+
   const client = getSupabaseClient();
   if (!client) {
-    return { ok: false, error: 'Supabase is not configured.' };
+    return { ok: false, error: 'Supabase Authentication is not configured.' };
   }
-  const { error } = await client.auth.resetPasswordForEmail(email.trim(), {
-    redirectTo: typeof window !== 'undefined' ? window.location.origin : undefined,
-  });
-  if (error) {
-    return { ok: false, error: error.message };
+
+  try {
+    const { error } = await client.auth.resetPasswordForEmail(emailCheck.normalizedEmail, {
+      redirectTo: typeof window !== 'undefined' ? window.location.origin : undefined,
+    });
+    if (error) {
+      return { ok: false, error: normalizeSupabaseAuthError(error.message, 'reset') };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: normalizeSupabaseAuthError(err instanceof Error ? err.message : null, 'reset'),
+    };
   }
-  return { ok: true };
 }
 
 export async function signInWithSupabaseGoogle(): Promise<{ ok: boolean; error?: string }> {
   const client = getSupabaseClient();
   if (!client) {
-    return { ok: false, error: 'Supabase is not configured.' };
+    return { ok: false, error: 'Supabase Authentication is not configured.' };
   }
   const { error } = await client.auth.signInWithOAuth({
     provider: 'google',
     options: {
-      redirectTo: typeof window !== 'undefined' ? window.location.origin : undefined,
+      redirectTo: typeof window !== 'undefined' ? `${window.location.origin}/dashboard` : undefined,
     },
   });
   if (error) {
@@ -274,28 +262,40 @@ export async function getExistingSupabaseSessionUser(): Promise<AuthenticatedUse
   const client = getSupabaseClient();
   if (!client) return null;
   try {
-    const { data } = await client.auth.getSession();
+    const { data, error } = await client.auth.getSession();
+    if (error) return null;
     const supaUser = data?.session?.user;
     if (!supaUser || !supaUser.email) return null;
-    const fullName =
-      (supaUser.user_metadata?.full_name as string | undefined) ||
-      (supaUser.user_metadata?.name as string | undefined);
-    return resolveAuthenticatedUserByEmail(supaUser.email, {
-      overrideId: supaUser.id,
-      overrideName: fullName,
-      authProvider: 'supabase',
-    });
+    return resolveAuthenticatedUserFromSupabaseUser(supaUser);
   } catch {
     return null;
   }
 }
 
+export function subscribeToSupabaseAuthChanges(
+  onUserChange: (user: AuthenticatedUser | null, event: string) => void
+): () => void {
+  const client = getSupabaseClient();
+  if (!client) {
+    return () => undefined;
+  }
+
+  const { data } = client.auth.onAuthStateChange((event, session) => {
+    const supaUser = session?.user;
+    if (supaUser && supaUser.email) {
+      onUserChange(resolveAuthenticatedUserFromSupabaseUser(supaUser), event);
+    } else {
+      onUserChange(null, event);
+    }
+  });
+
+  return () => {
+    data.subscription.unsubscribe();
+  };
+}
+
 export async function signOutSupabaseAuth(): Promise<void> {
   const client = getSupabaseClient();
   if (!client) return;
-  try {
-    await client.auth.signOut();
-  } catch {
-    // Non-fatal
-  }
+  await client.auth.signOut();
 }

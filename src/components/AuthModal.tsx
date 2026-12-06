@@ -1,7 +1,6 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { Language } from '../types';
 import {
-  authenticateUser,
   AuthenticatedUser,
   signInWithSupabaseAuth,
   signUpWithSupabaseAuth,
@@ -9,59 +8,84 @@ import {
   signInWithSupabaseGoogle,
 } from '../services/auth';
 import { isSupabaseConfigured } from '../services/supabaseClient';
-import { Mail, Lock, ArrowRight, Eye, EyeOff, Loader2, AlertCircle, CheckCircle2 } from 'lucide-react';
+import { Mail, Lock, ArrowRight, Eye, EyeOff, Loader2, AlertCircle, CheckCircle2, User } from 'lucide-react';
 import confetti from 'canvas-confetti';
 
 interface AuthModalProps {
   language: Language;
+  initialNotice?: string | null;
   onLanguageToggle: () => void;
   onSuccessAuth: (user: AuthenticatedUser) => void;
 }
 
-export function AuthModal({ language, onLanguageToggle, onSuccessAuth }: AuthModalProps) {
+export function AuthModal({
+  language,
+  initialNotice = null,
+  onLanguageToggle,
+  onSuccessAuth,
+}: AuthModalProps) {
   const supabaseActive = isSupabaseConfigured();
 
   const [isSignIn, setIsSignIn] = useState(true);
-  const [identifier, setIdentifier] = useState(supabaseActive ? '' : 'amina@milecarepos.co.tz');
-  const [password, setPassword] = useState(supabaseActive ? '' : 'SecurePass123!');
-  const [name, setName] = useState(supabaseActive ? '' : 'AMINA MOHAMEDI');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [fullName, setFullName] = useState('');
   const [rememberMe, setRememberMe] = useState(true);
   const [showPassword, setShowPassword] = useState(false);
-  const [resetNotice, setResetNotice] = useState<string | null>(null);
-  const [authError, setAuthError] = useState<string | null>(null);
+  const [successNotice, setSuccessNotice] = useState<string | null>(null);
+  const [authError, setAuthError] = useState<string | null>(initialNotice);
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (initialNotice) {
+      setAuthError(initialNotice);
+    }
+  }, [initialNotice]);
+
+  const handleModeSwitch = (signInMode: boolean) => {
+    if (loading) return;
+    setIsSignIn(signInMode);
+    setAuthError(null);
+    setSuccessNotice(null);
+    setPassword('');
+    setConfirmPassword('');
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading) return;
+
     setAuthError(null);
-    setResetNotice(null);
+    setSuccessNotice(null);
 
     if (!supabaseActive) {
-      const user = authenticateUser(identifier, password);
-      confetti({ particleCount: 120, spread: 80, origin: { y: 0.6 } });
-      onSuccessAuth(user);
+      setAuthError('Supabase Authentication is not configured. Please add your Supabase credentials.');
       return;
     }
 
     setLoading(true);
     try {
       if (isSignIn) {
-        const res = await signInWithSupabaseAuth(identifier, password);
+        const res = await signInWithSupabaseAuth(email, password);
         if (!res.ok || !res.user) {
-          setAuthError(res.error || 'Authentication failed.');
+          setAuthError(res.error || 'Invalid email or password. Please try again.');
           return;
         }
-        confetti({ particleCount: 120, spread: 80, origin: { y: 0.6 } });
+        setPassword('');
+        confetti({ particleCount: 100, spread: 70, origin: { y: 0.6 } });
         onSuccessAuth(res.user);
       } else {
-        const res = await signUpWithSupabaseAuth(identifier, password, name);
+        const res = await signUpWithSupabaseAuth(email, password, fullName, confirmPassword);
         if (!res.ok) {
-          setAuthError(res.error || 'Unable to create account.');
+          setAuthError(res.error || 'Unable to create account. Please try again.');
           return;
         }
+        setPassword('');
+        setConfirmPassword('');
         if (res.needsEmailConfirmation) {
-          setResetNotice(
-            `Account created! Check ${identifier} for a verification link, then sign in.`
+          setSuccessNotice(
+            `Account registered for ${res.email || email}. Check your email inbox to confirm your account, then sign in.`
           );
           setIsSignIn(true);
           return;
@@ -77,22 +101,16 @@ export function AuthModal({ language, onLanguageToggle, onSuccessAuth }: AuthMod
   };
 
   const handleForgotPassword = async () => {
+    if (loading) return;
     setAuthError(null);
-    if (!identifier.trim()) {
-      setAuthError('Enter your email address above first.');
-      return;
-    }
-    if (!supabaseActive) {
-      setResetNotice(`Password reset instructions sent to ${identifier}.`);
-      return;
-    }
+    setSuccessNotice(null);
     setLoading(true);
     try {
-      const res = await sendSupabasePasswordReset(identifier);
+      const res = await sendSupabasePasswordReset(email);
       if (!res.ok) {
-        setAuthError(res.error || 'Could not send reset email.');
+        setAuthError(res.error || 'Enter a valid email address above to reset your password.');
       } else {
-        setResetNotice(`Password reset link sent to ${identifier}.`);
+        setSuccessNotice(`Password reset instructions sent to ${email.trim()}.`);
       }
     } finally {
       setLoading(false);
@@ -100,10 +118,11 @@ export function AuthModal({ language, onLanguageToggle, onSuccessAuth }: AuthMod
   };
 
   const handleGoogleContinue = async () => {
+    if (loading) return;
     setAuthError(null);
+    setSuccessNotice(null);
     if (!supabaseActive) {
-      const user = authenticateUser('amina@milecarepos.co.tz');
-      onSuccessAuth(user);
+      setAuthError('Supabase Authentication is not configured.');
       return;
     }
     setLoading(true);
@@ -120,7 +139,7 @@ export function AuthModal({ language, onLanguageToggle, onSuccessAuth }: AuthMod
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
       <div className="bg-white dark:bg-slate-900 max-w-md w-full p-6 sm:p-8 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl text-slate-900 dark:text-white space-y-6 my-auto">
-        
+
         {/* Header & Language Toggle */}
         <div className="flex items-center justify-between">
           <div className="flex items-center space-x-3">
@@ -144,52 +163,13 @@ export function AuthModal({ language, onLanguageToggle, onSuccessAuth }: AuthMod
           </button>
         </div>
 
-        {/* Role Quick-Test Buttons (shown in local preview mode before Supabase Auth is active) */}
-        {!supabaseActive && (
-          <div className="space-y-1.5 bg-slate-50 dark:bg-slate-800/50 p-3 rounded-2xl border border-slate-100 dark:border-slate-800">
-            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">Quick Test Logins (Click to fill):</div>
-            <div className="grid grid-cols-2 gap-2 text-xs font-semibold">
-              <button
-                type="button"
-                onClick={() => setIdentifier('amina@milecarepos.co.tz')}
-                className="p-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-[#0d6b43] text-left truncate cursor-pointer"
-              >
-                👑 Owner (Amina)
-              </button>
-              <button
-                type="button"
-                onClick={() => setIdentifier('neema@milecarepos.co.tz')}
-                className="p-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-[#0d6b43] text-left truncate cursor-pointer"
-              >
-                🛒 Cashier (Neema)
-              </button>
-              <button
-                type="button"
-                onClick={() => setIdentifier('keeper@milecarepos.co.tz')}
-                className="p-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-[#0d6b43] text-left truncate cursor-pointer"
-              >
-                📦 Store Keeper
-              </button>
-              <button
-                type="button"
-                onClick={() => setIdentifier('admin@milecarepos.com')}
-                className="p-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-[#0d6b43] text-left truncate cursor-pointer"
-              >
-                ⚡ Super Admin
-              </button>
-            </div>
-          </div>
-        )}
-
         {/* Tabs: Sign In / Create Account */}
         <div className="grid grid-cols-2 p-1 bg-slate-100 dark:bg-slate-800 rounded-2xl">
           <button
             type="button"
-            onClick={() => {
-              setIsSignIn(true);
-              setAuthError(null);
-            }}
-            className={`py-2.5 rounded-xl font-semibold text-xs sm:text-sm transition cursor-pointer ${
+            disabled={loading}
+            onClick={() => handleModeSwitch(true)}
+            className={`py-2.5 rounded-xl font-semibold text-xs sm:text-sm transition cursor-pointer disabled:opacity-60 ${
               isSignIn ? 'bg-white dark:bg-slate-900 text-[#0d6b43] shadow' : 'text-slate-500'
             }`}
           >
@@ -197,11 +177,9 @@ export function AuthModal({ language, onLanguageToggle, onSuccessAuth }: AuthMod
           </button>
           <button
             type="button"
-            onClick={() => {
-              setIsSignIn(false);
-              setAuthError(null);
-            }}
-            className={`py-2.5 rounded-xl font-semibold text-xs sm:text-sm transition cursor-pointer ${
+            disabled={loading}
+            onClick={() => handleModeSwitch(false)}
+            className={`py-2.5 rounded-xl font-semibold text-xs sm:text-sm transition cursor-pointer disabled:opacity-60 ${
               !isSignIn ? 'bg-white dark:bg-slate-900 text-[#0d6b43] shadow' : 'text-slate-500'
             }`}
           >
@@ -213,71 +191,105 @@ export function AuthModal({ language, onLanguageToggle, onSuccessAuth }: AuthMod
           <div className="text-center space-y-1">
             <h2 className="text-xl font-bold">Create Business Account</h2>
             <p className="text-xs text-slate-400">
-              Start your multi-tenant global smart business system today
+              Register your account to access milecarepos cloud workspace
             </p>
           </div>
         )}
 
+        {!supabaseActive && (
+          <div
+            role="alert"
+            className="flex items-start gap-2 text-xs font-medium text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 px-3 py-2.5 rounded-xl"
+          >
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>Supabase Authentication is not configured. Configure VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.</span>
+          </div>
+        )}
+
         {authError && (
-          <div role="alert" className="flex items-start gap-2 text-xs font-medium text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 px-3 py-2.5 rounded-xl">
+          <div
+            role="alert"
+            className="flex items-start gap-2 text-xs font-medium text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 px-3 py-2.5 rounded-xl"
+          >
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
             <span>{authError}</span>
           </div>
         )}
 
-        {resetNotice && (
-          <div role="status" className="flex items-start gap-2 text-xs font-medium text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 px-3 py-2.5 rounded-xl">
+        {successNotice && (
+          <div
+            role="status"
+            className="flex items-start gap-2 text-xs font-medium text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 px-3 py-2.5 rounded-xl"
+          >
             <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>{resetNotice}</span>
+            <span>{successNotice}</span>
           </div>
         )}
 
         {/* Form */}
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={handleSubmit} noValidate className="space-y-4">
           {!isSignIn && (
             <div>
-              <label className="block text-xs font-semibold text-slate-500 mb-1">Full Name / Business Owner</label>
-              <input
-                type="text"
-                required
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                className="w-full p-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm focus:outline-none focus:border-[#0d6b43]"
-              />
+              <label htmlFor="auth-full-name" className="block text-xs font-semibold text-slate-500 mb-1">
+                FULL NAME / BUSINESS OWNER
+              </label>
+              <div className="relative">
+                <User className="absolute left-3.5 top-3.5 w-4 h-4 text-slate-400" />
+                <input
+                  id="auth-full-name"
+                  type="text"
+                  required
+                  disabled={loading}
+                  placeholder="Amina Mohamedi"
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  className="w-full pl-10 pr-4 py-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm focus:outline-none focus:border-[#0d6b43] disabled:opacity-60"
+                />
+              </div>
             </div>
           )}
 
           <div>
-            <label className="block text-xs font-semibold text-slate-500 mb-1">
-              {supabaseActive ? 'EMAIL ADDRESS' : 'E-MAIL, USERNAME OR PHONE'}
+            <label htmlFor="auth-email" className="block text-xs font-semibold text-slate-500 mb-1">
+              EMAIL ADDRESS
             </label>
             <div className="relative">
               <Mail className="absolute left-3.5 top-3.5 w-4 h-4 text-slate-400" />
               <input
-                type={supabaseActive ? 'email' : 'text'}
+                id="auth-email"
+                type="email"
                 required
-                placeholder="amina@milecarepos.co.tz"
-                value={identifier}
-                onChange={(e) => setIdentifier(e.target.value)}
-                className="w-full pl-10 pr-4 py-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm focus:outline-none focus:border-[#0d6b43]"
+                autoComplete="email"
+                disabled={loading}
+                placeholder="you@milecarepos.co.tz"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                className="w-full pl-10 pr-4 py-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm focus:outline-none focus:border-[#0d6b43] disabled:opacity-60"
               />
             </div>
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-500 mb-1">PASSWORD</label>
+            <label htmlFor="auth-password" className="block text-xs font-semibold text-slate-500 mb-1">
+              PASSWORD
+            </label>
             <div className="relative">
               <Lock className="absolute left-3.5 top-3.5 w-4 h-4 text-slate-400" />
               <input
+                id="auth-password"
                 type={showPassword ? 'text' : 'password'}
                 required
-                minLength={supabaseActive ? 6 : undefined}
+                autoComplete={isSignIn ? 'current-password' : 'new-password'}
+                minLength={6}
+                disabled={loading}
+                placeholder={isSignIn ? 'Enter your password' : 'Minimum 6 characters'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                className="w-full pl-10 pr-11 py-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm focus:outline-none focus:border-[#0d6b43]"
+                className="w-full pl-10 pr-11 py-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm focus:outline-none focus:border-[#0d6b43] disabled:opacity-60"
               />
               <button
                 type="button"
+                disabled={loading}
                 onClick={() => setShowPassword((prev) => !prev)}
                 aria-label={showPassword ? 'Hide password' : 'Show password'}
                 title={showPassword ? 'Hide password' : 'Show password'}
@@ -286,7 +298,35 @@ export function AuthModal({ language, onLanguageToggle, onSuccessAuth }: AuthMod
                 {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
             </div>
+            {!isSignIn && (
+              <p className="mt-1 text-[11px] text-slate-400">
+                Use at least 6 characters with a mix of letters and numbers.
+              </p>
+            )}
           </div>
+
+          {!isSignIn && (
+            <div>
+              <label htmlFor="auth-confirm-password" className="block text-xs font-semibold text-slate-500 mb-1">
+                CONFIRM PASSWORD
+              </label>
+              <div className="relative">
+                <Lock className="absolute left-3.5 top-3.5 w-4 h-4 text-slate-400" />
+                <input
+                  id="auth-confirm-password"
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  autoComplete="new-password"
+                  minLength={6}
+                  disabled={loading}
+                  placeholder="Re-enter your password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  className="w-full pl-10 pr-4 py-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm focus:outline-none focus:border-[#0d6b43] disabled:opacity-60"
+                />
+              </div>
+            </div>
+          )}
 
           {isSignIn && (
             <div className="flex items-center justify-between text-xs">
@@ -297,7 +337,7 @@ export function AuthModal({ language, onLanguageToggle, onSuccessAuth }: AuthMod
                   onChange={(e) => setRememberMe(e.target.checked)}
                   className="rounded text-[#0d6b43] focus:ring-[#0d6b43]"
                 />
-                <span className="text-slate-600 dark:text-slate-400 font-medium">Remember me</span>
+                <span className="text-slate-600 dark:text-slate-400 font-medium">Keep session active</span>
               </label>
               <button
                 type="button"
@@ -312,14 +352,17 @@ export function AuthModal({ language, onLanguageToggle, onSuccessAuth }: AuthMod
 
           <button
             type="submit"
-            disabled={loading}
-            className="w-full py-3.5 rounded-2xl bg-[#0d6b43] hover:bg-[#094e31] text-white font-bold text-sm flex items-center justify-center space-x-2 shadow-lg shadow-[#0d6b43]/30 transition cursor-pointer disabled:opacity-60"
+            disabled={loading || !supabaseActive}
+            className="w-full py-3.5 rounded-2xl bg-[#0d6b43] hover:bg-[#094e31] text-white font-bold text-sm flex items-center justify-center space-x-2 shadow-lg shadow-[#0d6b43]/30 transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
           >
             {loading ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>{isSignIn ? 'Authenticating...' : 'Creating Account...'}</span>
+              </>
             ) : (
               <>
-                <span>{isSignIn ? 'Authenticate & Login' : 'Create Business Account'}</span>
+                <span>{isSignIn ? 'Sign In' : 'Create Business Account'}</span>
                 <ArrowRight className="w-4 h-4" />
               </>
             )}
@@ -335,27 +378,13 @@ export function AuthModal({ language, onLanguageToggle, onSuccessAuth }: AuthMod
         <div className="space-y-2.5">
           <button
             type="button"
-            disabled={loading}
+            disabled={loading || !supabaseActive}
             onClick={handleGoogleContinue}
-            className="w-full py-3 rounded-2xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 font-semibold text-xs flex items-center justify-center space-x-2 transition cursor-pointer disabled:opacity-50"
+            className="w-full py-3 rounded-2xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 font-semibold text-xs flex items-center justify-center space-x-2 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <span className="text-blue-500 font-bold">G</span>
-            <span>Continue with Google (Auto-Resolve Role)</span>
+            <span>Continue with Google</span>
           </button>
-
-          {supabaseActive && (
-            <button
-              type="button"
-              disabled={loading}
-              onClick={() => {
-                const user = authenticateUser('amina@milecarepos.co.tz');
-                onSuccessAuth(user);
-              }}
-              className="w-full py-2.5 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold text-xs transition cursor-pointer disabled:opacity-50"
-            >
-              Continue in Local Workspace Mode
-            </button>
-          )}
         </div>
 
       </div>

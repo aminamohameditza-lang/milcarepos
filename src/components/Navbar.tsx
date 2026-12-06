@@ -274,17 +274,17 @@ export function Navbar({
               <Search className="w-4 h-4" />
             </button>
 
-            {/* Primary Forest Green Exit Button */}
+            {/* Primary Forest Green Logout Button */}
             <button
               type="button"
               onClick={onExit}
               className="h-9 w-9 sm:w-auto sm:h-10 sm:px-3.5 rounded-xl text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm hover:brightness-95 transition cursor-pointer active:scale-95 shrink-0 whitespace-nowrap"
               style={{ backgroundColor: accentHex }}
-              title="Sign Out"
-              aria-label="Exit"
+              title="Logout"
+              aria-label="Logout"
             >
               <LogOut className="w-4 h-4" />
-              <span className="hidden sm:inline">Exit</span>
+              <span className="hidden sm:inline">Logout</span>
             </button>
 
             {/* Mail / Notifications Inbox Button */}

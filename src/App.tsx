@@ -21,10 +21,12 @@ import {
 import {
   AuthenticatedUser,
   getExistingSupabaseSessionUser,
+  subscribeToSupabaseAuthChanges,
   signOutSupabaseAuth,
 } from './services/auth';
 import { isSupabaseConfigured } from './services/supabaseClient';
 import { pullWorkspaceFromSupabase } from './services/supabaseSync';
+import { resolveProtectedRouteState } from './utils/authValidation';
 import { 
   getTenants, 
   getCurrentTenant, 
@@ -99,7 +101,9 @@ import { SettingsModule } from './components/modules/SettingsModule';
 
 export default function App() {
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
+  const [isAuthChecking, setIsAuthChecking] = useState<boolean>(true);
   const [authUser, setAuthUser] = useState<AuthenticatedUser | null>(null);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
 
   const [tenants, setTenants] = useState<Tenant[]>([]);
   const [currentTenant, setCurrentTenantState] = useState<Tenant>(getCurrentTenant());
@@ -233,21 +237,128 @@ export default function App() {
     }
   }, []);
 
-  // Restore active Supabase Auth session & hydrate cloud data when configured
+  // Restore active Supabase Auth session, monitor auth state changes, and guard protected routes
   useEffect(() => {
-    if (!isSupabaseConfigured()) return;
+    let active = true;
+    const initialPathname = typeof window !== 'undefined' ? window.location.pathname : '/';
+
+    const applyUnauthenticatedRoute = (pathname = initialPathname) => {
+      if (typeof window === 'undefined') return;
+      const routeState = resolveProtectedRouteState({
+        pathname,
+        isAuthenticated: false,
+      });
+      if (routeState.redirectPath) {
+        window.history.replaceState(null, '', routeState.redirectPath);
+      }
+      if (routeState.accessDeniedRedirect) {
+        setAuthNotice('Please sign in with a registered account to access that page.');
+      }
+    };
+
+    const applyAuthenticatedRoute = (preferredTab?: string, pathname = initialPathname) => {
+      if (typeof window === 'undefined') return;
+      const routeState = resolveProtectedRouteState({
+        pathname,
+        isAuthenticated: true,
+        activeTab: preferredTab,
+      });
+      setActiveTab(routeState.resolvedTab);
+      if (routeState.redirectPath) {
+        window.history.replaceState(null, '', routeState.redirectPath);
+      }
+    };
+
+    if (!isSupabaseConfigured()) {
+      setIsAuthenticated(false);
+      setAuthUser(null);
+      setIsAuthChecking(false);
+      applyUnauthenticatedRoute();
+      return;
+    }
+
     getExistingSupabaseSessionUser()
       .then(async (sessionUser) => {
-        if (!sessionUser) return;
-        setAuthUser(sessionUser);
-        setIsAuthenticated(true);
-        const synced = await pullWorkspaceFromSupabase();
-        if (synced.ok && synced.counts.tenants > 0) {
-          refreshWorkspace();
+        if (!active) return;
+        if (sessionUser) {
+          setAuthUser(sessionUser);
+          setIsAuthenticated(true);
+          setAuthNotice(null);
+          applyAuthenticatedRoute();
+          const synced = await pullWorkspaceFromSupabase();
+          if (active && synced.ok && synced.counts.tenants > 0) {
+            refreshWorkspace();
+          }
+        } else {
+          setAuthUser(null);
+          setIsAuthenticated(false);
+          applyUnauthenticatedRoute();
         }
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (!active) return;
+        setAuthUser(null);
+        setIsAuthenticated(false);
+        applyUnauthenticatedRoute();
+      })
+      .finally(() => {
+        if (active) setIsAuthChecking(false);
+      });
+
+    const unsubscribeAuth = subscribeToSupabaseAuthChanges((nextUser, event) => {
+      if (!active) return;
+      if (nextUser) {
+        setAuthUser(nextUser);
+        setIsAuthenticated(true);
+        setAuthNotice(null);
+        if (event === 'SIGNED_IN') {
+          applyAuthenticatedRoute();
+          pullWorkspaceFromSupabase()
+            .then((res) => {
+              if (active && res.ok && res.counts.tenants > 0) {
+                refreshWorkspace();
+              }
+            })
+            .catch(() => undefined);
+        }
+      } else {
+        setAuthUser(null);
+        setIsAuthenticated(false);
+        setActiveTab('dashboard');
+        if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
+          window.history.replaceState(null, '', '/login');
+        }
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubscribeAuth();
+    };
   }, []);
+
+  // Re-enforce protected route guard on browser back/forward navigation
+  useEffect(() => {
+    const handlePopState = () => {
+      if (typeof window === 'undefined') return;
+      const routeState = resolveProtectedRouteState({
+        pathname: window.location.pathname,
+        isAuthenticated,
+        activeTab,
+      });
+      if (routeState.redirectPath) {
+        window.history.replaceState(null, '', routeState.redirectPath);
+      }
+      if (!isAuthenticated && routeState.accessDeniedRedirect) {
+        setAuthNotice('Please sign in with a registered account to access that page.');
+      } else if (isAuthenticated) {
+        setActiveTab(routeState.resolvedTab);
+      }
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [isAuthenticated, activeTab]);
 
   // Listen for Service Worker background sync completion / deferred events
   useEffect(() => {
@@ -431,14 +542,48 @@ export default function App() {
     setDiscountPolicy(getDiscountPolicy(currentTenant.id));
   };
 
+  const handleTabNavigate = useCallback((nextTab: string) => {
+    setActiveTab(nextTab);
+    if (typeof window !== 'undefined' && isAuthenticated) {
+      const targetPath = `/${nextTab}`;
+      if (window.location.pathname !== targetPath) {
+        window.history.replaceState(null, '', targetPath);
+      }
+    }
+  }, [isAuthenticated]);
+
+  if (isAuthChecking) {
+    return (
+      <div className="min-h-screen bg-[#f3f2ee] dark:bg-[#090d11] flex flex-col items-center justify-center p-6 text-slate-700 dark:text-slate-200">
+        <div className="w-12 h-12 rounded-2xl bg-[#0d6b43] flex items-center justify-center text-white font-bold text-xl shadow-lg shadow-[#0d6b43]/30 mb-4">
+          M
+        </div>
+        <div className="text-sm font-bold tracking-tight">milecarepos</div>
+        <div className="text-xs text-slate-500 mt-1">Verifying your session...</div>
+      </div>
+    );
+  }
+
   if (!isAuthenticated || !authUser) {
     return (
       <AuthModal
         language={language}
+        initialNotice={authNotice}
         onLanguageToggle={handleLanguageToggle}
         onSuccessAuth={(user) => {
           setAuthUser(user);
           setIsAuthenticated(true);
+          setAuthNotice(null);
+          let defaultTab = 'dashboard';
+          if (user.role.toLowerCase().includes('cashier') && user.permissions.includes('pos')) {
+            defaultTab = 'pos';
+          } else if (user.role.toLowerCase().includes('keeper') && user.permissions.includes('inventory')) {
+            defaultTab = 'inventory';
+          }
+          setActiveTab(defaultTab);
+          if (typeof window !== 'undefined') {
+            window.history.replaceState(null, '', `/${defaultTab}`);
+          }
           if (isSupabaseConfigured()) {
             pullWorkspaceFromSupabase()
               .then((res) => {
@@ -447,13 +592,6 @@ export default function App() {
                 }
               })
               .catch(() => undefined);
-          }
-          if (user.role.toLowerCase().includes('cashier') && user.permissions.includes('pos')) {
-            setActiveTab('pos');
-          } else if (user.role.toLowerCase().includes('keeper') && user.permissions.includes('inventory')) {
-            setActiveTab('inventory');
-          } else {
-            setActiveTab('dashboard');
           }
         }}
       />
@@ -466,10 +604,18 @@ export default function App() {
   const pendingSyncCount = syncStats.pendingCount + syncStats.failedCount;
   const isOfflineMode = !isBrowserOnline || simulateOffline;
 
-  const handleLogout = () => {
-    signOutSupabaseAuth().catch(() => undefined);
-    setIsAuthenticated(false);
-    setAuthUser(null);
+  const handleLogout = async () => {
+    try {
+      await signOutSupabaseAuth();
+    } finally {
+      setIsAuthenticated(false);
+      setAuthUser(null);
+      setAuthNotice(null);
+      setActiveTab('dashboard');
+      if (typeof window !== 'undefined') {
+        window.history.replaceState(null, '', '/login');
+      }
+    }
   };
 
   return (
@@ -487,7 +633,7 @@ export default function App() {
         accentHex={activeAccentHex}
         onLanguageToggle={handleLanguageToggle}
         onOpenMobileSidebar={() => setIsMobileSidebarOpen(true)}
-        onNavigateTab={setActiveTab}
+        onNavigateTab={handleTabNavigate}
         onExit={handleLogout}
       />
 
@@ -504,7 +650,7 @@ export default function App() {
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => setActiveTab('sync')}
+                onClick={() => handleTabNavigate('sync')}
                 className="underline font-bold cursor-pointer"
               >
                 View Sync Queue
@@ -527,7 +673,7 @@ export default function App() {
         {/* Sidebar / Drawer */}
         <Sidebar
           activeTab={activeTab}
-          onTabChange={setActiveTab}
+          onTabChange={handleTabNavigate}
           language={language}
           currentTenant={currentTenant}
           branches={branches}
@@ -559,7 +705,7 @@ export default function App() {
               language={language}
               themeColor={themeColor}
               onThemeColorChange={setThemeColor}
-              onNavigateTab={setActiveTab}
+              onNavigateTab={handleTabNavigate}
               userName={authUser.name}
               onOpenMobileSidebar={() => setIsMobileSidebarOpen(true)}
               onOpenQuickSale={() => setIsQuickSaleOpen(true)}
@@ -670,7 +816,7 @@ export default function App() {
               onToggleSimulateOffline={(next) => setSimulateOffline(next)}
               onEnqueueCustomItem={handleEnqueueCustomSyncItem}
               onClearSynced={handleClearSyncedItems}
-              onNavigateTab={setActiveTab}
+              onNavigateTab={handleTabNavigate}
             />
           )}
 
@@ -784,7 +930,7 @@ export default function App() {
         activeTab={activeTab}
         language={language}
         accentHex={activeAccentHex}
-        onNavigateTab={setActiveTab}
+        onNavigateTab={handleTabNavigate}
         onOpenMobileSidebar={() => setIsMobileSidebarOpen(true)}
       />
 
