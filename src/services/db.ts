@@ -286,6 +286,26 @@ export function saveProduct(product: Product) {
   syncProductToSupabase(readyProduct, getProductPhotoBlob).catch(() => undefined);
 }
 
+export function saveProductsBulk(productsToSave: Product[]) {
+  if (productsToSave.length === 0) return;
+  const all: Product[] = JSON.parse(localStorage.getItem(STORAGE_KEYS.PRODUCTS) || '[]');
+  const { products: normalizedBatch } = ensureProductIdentifiers(productsToSave);
+
+  for (const item of normalizedBatch) {
+    const idx = all.findIndex((p) => p.id === item.id);
+    if (idx >= 0) {
+      all[idx] = item;
+    } else {
+      all.push(item);
+    }
+  }
+
+  localStorage.setItem(STORAGE_KEYS.PRODUCTS, JSON.stringify(all));
+  for (const item of normalizedBatch) {
+    syncProductToSupabase(item, getProductPhotoBlob).catch(() => undefined);
+  }
+}
+
 export function deleteProduct(productId: string) {
   const all: Product[] = JSON.parse(localStorage.getItem(STORAGE_KEYS.PRODUCTS) || '[]');
   const target = all.find(p => p.id === productId);

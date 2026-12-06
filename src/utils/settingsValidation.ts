@@ -106,6 +106,7 @@ export function validateProductDraft(input: {
   price: number;
   costPrice: number;
   stock: number;
+  minStockAlert?: number;
 }): SimpleValidationResult {
   if (!input.name.trim()) return { ok: false, error: 'Product name is required.' };
   if (!input.sku.trim()) return { ok: false, error: 'SKU code is required.' };
@@ -117,6 +118,9 @@ export function validateProductDraft(input: {
   }
   if (!Number.isFinite(input.stock) || input.stock < 0) {
     return { ok: false, error: 'Stock quantity cannot be negative.' };
+  }
+  if (input.minStockAlert !== undefined && (!Number.isFinite(input.minStockAlert) || input.minStockAlert < 0)) {
+    return { ok: false, error: 'Minimum stock level cannot be negative.' };
   }
   return { ok: true };
 }

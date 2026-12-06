@@ -36,6 +36,7 @@ import {
   getUsers, 
   getProducts, 
   saveProduct, 
+  saveProductsBulk,
   deleteProduct, 
   getOrders, 
   saveOrder, 
@@ -441,6 +442,38 @@ export default function App() {
       .catch(() => undefined);
   };
 
+  const handleBulkSaveProducts = (batch: Product[]) => {
+    if (batch.length === 0) return;
+    const existingMap = new Map(products.map((p) => [p.id, p]));
+    saveProductsBulk(batch);
+    setProducts(getProducts(currentTenant.id));
+
+    Promise.all(
+      batch.map((product) => {
+        const existing = existingMap.get(product.id);
+        const operation = !existing
+          ? 'create'
+          : existing.stock !== product.stock
+          ? 'stock_adjust'
+          : 'update';
+        const queueRecord = createInventorySyncRecord({
+          tenantId: currentTenant.id,
+          branchId: product.branchId,
+          productId: product.id,
+          productName: product.name,
+          sku: product.sku,
+          operation,
+          previousStock: existing?.stock,
+          newStock: product.stock,
+          price: product.price,
+        });
+        return enqueueSyncItem(queueRecord, { simulateOffline });
+      })
+    )
+      .then(() => refreshSyncQueue(currentTenant.id))
+      .catch(() => undefined);
+  };
+
   const handleDeleteProduct = (productId: string) => {
     const existing = products.find((p) => p.id === productId);
     deleteProduct(productId);
@@ -736,6 +769,7 @@ export default function App() {
               currentBranchId={currentBranchId}
               language={language}
               onSaveProduct={handleSaveProduct}
+              onBulkSaveProducts={handleBulkSaveProducts}
               onDeleteProduct={handleDeleteProduct}
             />
           )}

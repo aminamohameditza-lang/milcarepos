@@ -18,6 +18,9 @@ import { ProductBarcodeSvg, ProductQrCodeSvg, downloadSvgAsPng } from '../Produc
 import { ProductDetailsModal } from '../ProductDetailsModal';
 import { LabelMode, LabelPrintingModal } from '../LabelPrintingModal';
 import { ProductScannerModal } from '../ProductScannerModal';
+import { CsvImportModal, triggerCsvFileDownload } from '../CsvImportModal';
+import { MinStockConfigModal } from '../MinStockConfigModal';
+import { generateInventoryCsvTemplate } from '../../utils/inventoryCsv';
 import {
   AlertTriangle,
   Barcode,
@@ -25,13 +28,16 @@ import {
   Download,
   Edit3,
   Eye,
+  FileSpreadsheet,
   Package,
   Plus,
   Printer,
   QrCode,
   RefreshCw,
   Search,
+  SlidersHorizontal,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 
@@ -41,6 +47,7 @@ interface InventoryModuleProps {
   currentBranchId: string;
   language: Language;
   onSaveProduct: (product: Product) => void;
+  onBulkSaveProducts?: (products: Product[]) => void;
   onDeleteProduct: (productId: string) => void;
 }
 
@@ -72,6 +79,7 @@ export function InventoryModule({
   currentBranchId,
   language,
   onSaveProduct,
+  onBulkSaveProducts,
   onDeleteProduct,
 }: InventoryModuleProps) {
   const t = translations[language];
@@ -112,6 +120,8 @@ export function InventoryModule({
     mode: LabelMode;
   } | null>(null);
   const [isScannerOpen, setIsScannerOpen] = useState(false);
+  const [isCsvImportOpen, setIsCsvImportOpen] = useState(false);
+  const [isMinStockConfigOpen, setIsMinStockConfigOpen] = useState(false);
 
   const formQrSvgRef = useRef<SVGSVGElement | null>(null);
   const formBarcodeSvgRef = useRef<SVGSVGElement | null>(null);
@@ -138,7 +148,13 @@ export function InventoryModule({
 
   // Support USB hardware scanner right in Inventory list when no modal is blocking
   useUsbBarcodeScanner({
-    enabled: !isModalOpen && !isScannerOpen && !labelPrinterState && !photoViewerState,
+    enabled:
+      !isModalOpen &&
+      !isScannerOpen &&
+      !isCsvImportOpen &&
+      !isMinStockConfigOpen &&
+      !labelPrinterState &&
+      !photoViewerState,
     onScan: (code) => {
       const found = findProductByScannedCode(code, products);
       if (found) {
@@ -210,6 +226,7 @@ export function InventoryModule({
       price: Number(price),
       costPrice: Number(costPrice),
       stock: Number(stock),
+      minStockAlert: Number(minStockAlert),
     });
     if (!basicCheck.ok) {
       setFormError(basicCheck.error || 'Please check required product fields.');
@@ -290,8 +307,8 @@ export function InventoryModule({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto">
-          <div className="relative flex-1 min-w-[200px] sm:w-60">
+        <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
+          <div className="relative flex-1 min-w-[190px] sm:w-52">
             <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
             <input
               type="text"
@@ -304,8 +321,37 @@ export function InventoryModule({
 
           <button
             type="button"
+            onClick={() => {
+              const csv = generateInventoryCsvTemplate(products);
+              triggerCsvFileDownload(csv, 'milecarepos-inventory-template.csv');
+              setBannerMessage('Downloaded CSV import template (milecarepos-inventory-template.csv).');
+              setTimeout(() => setBannerMessage(''), 4000);
+            }}
+            className="px-3 py-2.5 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+          >
+            <FileSpreadsheet className="w-4 h-4 text-[#0d6b43]" /> Download Template
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIsCsvImportOpen(true)}
+            className="px-3 py-2.5 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+          >
+            <Upload className="w-4 h-4 text-[#0d6b43]" /> Import CSV
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIsMinStockConfigOpen(true)}
+            className="px-3 py-2.5 rounded-2xl bg-amber-50 dark:bg-amber-950/60 hover:bg-amber-100 dark:hover:bg-amber-900/60 border border-amber-200 dark:border-amber-800/70 text-amber-800 dark:text-amber-300 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+          >
+            <SlidersHorizontal className="w-4 h-4" /> Min Stock Levels
+          </button>
+
+          <button
+            type="button"
             onClick={() => setIsScannerOpen(true)}
-            className="px-3.5 py-2.5 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 font-bold text-xs sm:text-sm flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+            className="px-3 py-2.5 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
           >
             <Camera className="w-4 h-4 text-[#0d6b43]" /> Scan Code
           </button>
@@ -313,7 +359,7 @@ export function InventoryModule({
           <button
             type="button"
             onClick={() => setLabelPrinterState({ mode: 'combined' })}
-            className="px-3.5 py-2.5 rounded-2xl bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 text-white font-bold text-xs sm:text-sm flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+            className="px-3 py-2.5 rounded-2xl bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 text-white font-bold text-xs flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
           >
             <Printer className="w-4 h-4" /> Print Labels
           </button>
@@ -352,6 +398,7 @@ export function InventoryModule({
                 <th className="p-4">{t.price}</th>
                 <th className="p-4">Cost Price</th>
                 <th className="p-4">{t.stock}</th>
+                <th className="p-4">Min Level</th>
                 <th className="p-4">{t.status}</th>
                 <th className="p-4 text-right">{t.actions}</th>
               </tr>
@@ -430,6 +477,17 @@ export function InventoryModule({
                       </span>
                     </td>
 
+                    <td className="p-4 tabular-nums">
+                      <button
+                        type="button"
+                        onClick={() => setIsMinStockConfigOpen(true)}
+                        title={`Configure minimum stock level for ${product.name}`}
+                        className="text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-[#0d6b43] dark:hover:text-emerald-400 underline decoration-dotted cursor-pointer"
+                      >
+                        {product.minStockAlert} {product.unit}
+                      </button>
+                    </td>
+
                     <td className="p-4">
                       {isLow ? (
                         <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium bg-rose-50 text-rose-600 dark:bg-rose-950/50 dark:text-rose-400 whitespace-nowrap">
@@ -490,8 +548,8 @@ export function InventoryModule({
 
               {branchProducts.length === 0 && (
                 <tr>
-                  <td colSpan={8} className="p-12 text-center text-slate-400">
-                    No products found. Click &ldquo;+ Add Product&rdquo; to add items with photos, QR codes, and barcodes.
+                  <td colSpan={9} className="p-12 text-center text-slate-400">
+                    No products found. Click &ldquo;+ Add Product&rdquo; or &ldquo;Import CSV&rdquo; to add items.
                   </td>
                 </tr>
               )}
@@ -700,10 +758,14 @@ export function InventoryModule({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                    Min Stock Alert
+                  <label
+                    htmlFor="product-min-stock-level"
+                    className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1"
+                  >
+                    Minimum Stock Level
                   </label>
                   <input
+                    id="product-min-stock-level"
                     type="number"
                     min={0}
                     required
@@ -950,6 +1012,52 @@ export function InventoryModule({
           photos={photoViewerState.photos}
           initialIndex={photoViewerState.initialIndex}
           onClose={() => setPhotoViewerState(null)}
+        />
+      )}
+
+      {/* Bulk CSV Import Modal */}
+      {isCsvImportOpen && (
+        <CsvImportModal
+          tenant={tenant}
+          products={products}
+          currentBranchId={currentBranchId}
+          language={language}
+          onClose={() => setIsCsvImportOpen(false)}
+          onImportProducts={(batch, summary) => {
+            if (onBulkSaveProducts) {
+              onBulkSaveProducts(batch);
+            } else {
+              batch.forEach((item) => onSaveProduct(item));
+            }
+            setIsCsvImportOpen(false);
+            setBannerMessage(
+              `CSV import complete: ${summary.created} created, ${summary.updated} updated.`
+            );
+            setTimeout(() => setBannerMessage(''), 4500);
+          }}
+        />
+      )}
+
+      {/* Minimum Stock Levels Configuration Modal */}
+      {isMinStockConfigOpen && (
+        <MinStockConfigModal
+          products={branchProducts.length > 0 ? branchProducts : products}
+          language={language}
+          onClose={() => setIsMinStockConfigOpen(false)}
+          onSaveThresholds={(updatedProducts) => {
+            if (onBulkSaveProducts) {
+              onBulkSaveProducts(updatedProducts);
+            } else {
+              updatedProducts.forEach((item) => onSaveProduct(item));
+            }
+            setIsMinStockConfigOpen(false);
+            setBannerMessage(
+              `Updated minimum stock level thresholds for ${updatedProducts.length} product${
+                updatedProducts.length === 1 ? '' : 's'
+              }.`
+            );
+            setTimeout(() => setBannerMessage(''), 4500);
+          }}
         />
       )}
     </div>

@@ -76,6 +76,7 @@ export function DashboardModule({
   const currencySymbol = tenant.currency === 'TZS' ? 'TSh ' : tenant.currency === 'KES' ? 'KES ' : '$';
 
   const recentOrders = orders.slice(0, 4);
+  const lowStockProducts = products.filter((p) => p.stock <= p.minStockAlert);
 
   return (
     <div className="space-y-5 pb-24 lg:pb-8">
@@ -107,6 +108,61 @@ export function DashboardModule({
           <span>QUICK SALE</span>
         </button>
       </div>
+
+      {/* Low Stock Warning Indicator Banner */}
+      {lowStockProducts.length > 0 && (
+        <div
+          role="alert"
+          aria-label="Low Stock Warning Indicator"
+          className="bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700/80 rounded-[22px] px-4 py-3.5 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm"
+        >
+          <div className="flex items-start sm:items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-2xl bg-amber-100 dark:bg-amber-900/70 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+              <AlertTriangle className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs sm:text-sm font-extrabold text-amber-950 dark:text-amber-100 flex items-center gap-2 flex-wrap">
+                <span>
+                  {language === 'sw'
+                    ? `Tahadhari ya Akiba Ndogo: Bidhaa ${lowStockProducts.length} ziko chini ya kiwango cha chini`
+                    : `Low Stock Warning: ${lowStockProducts.length} product${
+                        lowStockProducts.length === 1 ? '' : 's'
+                      } below minimum stock threshold`}
+                </span>
+              </div>
+              <div className="text-xs text-amber-800 dark:text-amber-200/90 mt-0.5 truncate tabular-nums">
+                {lowStockProducts
+                  .slice(0, 3)
+                  .map((p) => `${p.name} (${p.stock}/${p.minStockAlert} ${p.unit})`)
+                  .join(' · ')}
+                {lowStockProducts.length > 3 ? ` · +${lowStockProducts.length - 3} more` : ''}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                const el = document.getElementById('safety-stock-notifications-panel');
+                if (el) {
+                  el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }
+              }}
+              className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold transition cursor-pointer whitespace-nowrap"
+            >
+              {language === 'sw' ? 'Tazama Tahadhari' : 'Review Alerts'}
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateTab('inventory')}
+              className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 hover:bg-amber-100/70 text-xs font-bold transition cursor-pointer whitespace-nowrap"
+            >
+              {language === 'sw' ? 'Fungua Ghala' : 'Manage Inventory'}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Sales Report Title, Date, Theme Swatches & Business Workspace Strip */}
       <div className="space-y-3 pt-1">
