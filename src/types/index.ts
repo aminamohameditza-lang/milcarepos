@@ -52,6 +52,8 @@ export interface ProductPhotoRef {
   width?: number;
   height?: number;
   isPrimary?: boolean;
+  storagePath?: string;
+  publicUrl?: string;
   createdAt: string;
 }
 

@@ -1,5 +1,6 @@
 import { ProductPhotoRef } from '../types';
 import { validateImageUploadFile } from '../utils/productIdentifiers';
+import { uploadPhotoBlobToSupabase, deletePhotoFromSupabase } from './supabaseSync';
 
 const MEDIA_DB_NAME = 'milecarepos_media_db';
 const MEDIA_DB_VERSION = 1;
@@ -201,6 +202,14 @@ export async function uploadProductPhotoFile(
     db.close();
   }
 
+  context.onProgress?.(85);
+  const cloudUpload = await uploadPhotoBlobToSupabase(
+    compressed.blob,
+    context.tenantId,
+    context.productId,
+    photoId,
+    compressed.mimeType
+  );
   context.onProgress?.(100);
 
   return {
@@ -212,42 +221,31 @@ export async function uploadProductPhotoFile(
     width: compressed.width,
     height: compressed.height,
     isPrimary: context.isPrimary,
+    storagePath: cloudUpload?.storagePath,
+    publicUrl: cloudUpload?.publicUrl,
     createdAt,
   };
 }
 
 /**
- * Loads an Object URL for a stored photo ID from cache or IndexedDB.
+ * Retrieves raw compressed Blob for a photo ID from memory or IndexedDB.
  */
-export async function getProductPhotoUrl(photoId: string): Promise<string | null> {
+export async function getProductPhotoBlob(photoId: string): Promise<Blob | null> {
   if (!photoId) return null;
-  const cached = objectUrlCache.get(photoId);
-  if (cached) return cached;
-
   const mem = memoryFallbackStore.get(photoId);
-  if (mem) {
-    const url = URL.createObjectURL(mem.blob);
-    objectUrlCache.set(photoId, url);
-    return url;
-  }
+  if (mem) return mem.blob;
 
   const db = await openMediaDb();
   if (!db) return null;
 
-  return new Promise<string | null>((resolve) => {
+  return new Promise<Blob | null>((resolve) => {
     try {
       const tx = db.transaction(PHOTO_STORE, 'readonly');
       const req = tx.objectStore(PHOTO_STORE).get(photoId);
       req.onsuccess = () => {
         const rec = req.result as StoredPhotoRecord | undefined;
         db.close();
-        if (rec && rec.blob) {
-          const url = URL.createObjectURL(rec.blob);
-          objectUrlCache.set(photoId, url);
-          resolve(url);
-        } else {
-          resolve(null);
-        }
+        resolve(rec?.blob ?? null);
       };
       req.onerror = () => {
         db.close();
@@ -261,9 +259,60 @@ export async function getProductPhotoUrl(photoId: string): Promise<string | null
 }
 
 /**
+ * Loads an Object URL for a stored photo ID from cache or IndexedDB, falling back
+ * to its Supabase Storage public URL when viewed on another device.
+ */
+export async function getProductPhotoUrl(
+  photoId: string,
+  publicUrlFallback?: string
+): Promise<string | null> {
+  if (!photoId) return publicUrlFallback || null;
+  const cached = objectUrlCache.get(photoId);
+  if (cached) return cached;
+
+  const mem = memoryFallbackStore.get(photoId);
+  if (mem) {
+    const url = URL.createObjectURL(mem.blob);
+    objectUrlCache.set(photoId, url);
+    return url;
+  }
+
+  const db = await openMediaDb();
+  if (!db) return publicUrlFallback || null;
+
+  return new Promise<string | null>((resolve) => {
+    try {
+      const tx = db.transaction(PHOTO_STORE, 'readonly');
+      const req = tx.objectStore(PHOTO_STORE).get(photoId);
+      req.onsuccess = () => {
+        const rec = req.result as StoredPhotoRecord | undefined;
+        db.close();
+        if (rec && rec.blob) {
+          const url = URL.createObjectURL(rec.blob);
+          objectUrlCache.set(photoId, url);
+          resolve(url);
+        } else {
+          resolve(publicUrlFallback || null);
+        }
+      };
+      req.onerror = () => {
+        db.close();
+        resolve(publicUrlFallback || null);
+      };
+    } catch {
+      db.close();
+      resolve(publicUrlFallback || null);
+    }
+  });
+}
+
+/**
  * Deletes a specific photo file from IndexedDB and revokes its cached Object URL.
  */
-export async function deleteProductPhotoBlob(photoId: string): Promise<void> {
+export async function deleteProductPhotoBlob(
+  photoId: string,
+  storagePath?: string
+): Promise<void> {
   if (!photoId) return;
   const existingUrl = objectUrlCache.get(photoId);
   if (existingUrl) {
@@ -271,6 +320,9 @@ export async function deleteProductPhotoBlob(photoId: string): Promise<void> {
     objectUrlCache.delete(photoId);
   }
   memoryFallbackStore.delete(photoId);
+  if (storagePath) {
+    deletePhotoFromSupabase(storagePath).catch(() => undefined);
+  }
 
   const db = await openMediaDb();
   if (!db) return;

@@ -8,26 +8,26 @@ export function getPrimaryPhotoRef(product: Pick<Product, 'photos'>): ProductPho
   return product.photos.find((p) => p.isPrimary) || product.photos[0];
 }
 
-export function useProductPhotoUrl(photoId?: string): string | null {
-  const [url, setUrl] = useState<string | null>(null);
+export function useProductPhotoUrl(photoId?: string, publicUrl?: string): string | null {
+  const [url, setUrl] = useState<string | null>(publicUrl || null);
 
   useEffect(() => {
     let cancelled = false;
     if (!photoId) {
-      setUrl(null);
+      setUrl(publicUrl || null);
       return;
     }
-    getProductPhotoUrl(photoId)
+    getProductPhotoUrl(photoId, publicUrl)
       .then((resolved) => {
         if (!cancelled) setUrl(resolved);
       })
       .catch(() => {
-        if (!cancelled) setUrl(null);
+        if (!cancelled) setUrl(publicUrl || null);
       });
     return () => {
       cancelled = true;
     };
-  }, [photoId]);
+  }, [photoId, publicUrl]);
 
   return url;
 }
@@ -44,7 +44,7 @@ export function useProductPhotoGallery(photos?: ProductPhotoRef[]): Record<strin
 
     Promise.all(
       photos.map(async (p) => {
-        const resolved = await getProductPhotoUrl(p.id);
+        const resolved = await getProductPhotoUrl(p.id, p.publicUrl);
         return [p.id, resolved] as const;
       })
     )
@@ -84,7 +84,7 @@ export function ProductPhotoThumbnail({
   showZoomHint = true,
 }: ProductPhotoThumbnailProps) {
   const targetPhoto = photoRef || getPrimaryPhotoRef(product);
-  const resolvedUrl = useProductPhotoUrl(targetPhoto?.id);
+  const resolvedUrl = useProductPhotoUrl(targetPhoto?.id, targetPhoto?.publicUrl);
   const photoCount = product.photos?.length || 0;
 
   if (!targetPhoto || !resolvedUrl) {

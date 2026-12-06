@@ -12,7 +12,20 @@ import {
   DiscountPolicy,
 } from '../types';
 import { ensureProductIdentifiers } from '../utils/productIdentifiers';
-import { deletePhotosForProduct } from './productMediaDb';
+import { deletePhotosForProduct, getProductPhotoBlob } from './productMediaDb';
+import {
+  syncTenantToSupabase,
+  syncBranchToSupabase,
+  syncProductToSupabase,
+  deleteProductInSupabase,
+  syncOrderToSupabase,
+  syncCustomerToSupabase,
+  syncEmployeeToSupabase,
+  syncExpenseToSupabase,
+  syncDiscountRequestToSupabase,
+  syncPromoCodeToSupabase,
+  syncDiscountPolicyToSupabase,
+} from './supabaseSync';
 
 const STORAGE_KEYS = {
   TENANTS: 'bizvanguard_tenants',
@@ -222,6 +235,7 @@ export function saveTenant(tenant: Tenant) {
   }
   localStorage.setItem(STORAGE_KEYS.TENANTS, JSON.stringify(tenants));
   localStorage.setItem(STORAGE_KEYS.CURRENT_TENANT, JSON.stringify(tenant));
+  syncTenantToSupabase(tenant).catch(() => undefined);
 }
 
 export function getBranches(tenantId: string): Branch[] {
@@ -239,6 +253,7 @@ export function saveBranch(branch: Branch) {
     all.push(branch);
   }
   localStorage.setItem(STORAGE_KEYS.BRANCHES, JSON.stringify(all));
+  syncBranchToSupabase(branch).catch(() => undefined);
 }
 
 export function getUsers(tenantId: string): UserProfile[] {
@@ -268,16 +283,21 @@ export function saveProduct(product: Product) {
     all.push(readyProduct);
   }
   localStorage.setItem(STORAGE_KEYS.PRODUCTS, JSON.stringify(all));
+  syncProductToSupabase(readyProduct, getProductPhotoBlob).catch(() => undefined);
 }
 
 export function deleteProduct(productId: string) {
   const all: Product[] = JSON.parse(localStorage.getItem(STORAGE_KEYS.PRODUCTS) || '[]');
   const target = all.find(p => p.id === productId);
+  const storagePaths = (target?.photos || [])
+    .map((ph) => ph.storagePath)
+    .filter((p): p is string => Boolean(p));
   if (target?.photos && target.photos.length > 0) {
     deletePhotosForProduct(target.photos.map(ph => ph.id)).catch(() => undefined);
   }
   const remaining = all.filter(p => p.id !== productId);
   localStorage.setItem(STORAGE_KEYS.PRODUCTS, JSON.stringify(remaining));
+  deleteProductInSupabase(productId, storagePaths).catch(() => undefined);
 }
 
 export function getOrders(tenantId: string): Order[] {
@@ -292,14 +312,21 @@ export function saveOrder(order: Order) {
   localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(all));
 
   // Deduct stock
-  const products = JSON.parse(localStorage.getItem(STORAGE_KEYS.PRODUCTS) || '[]');
+  const products: Product[] = JSON.parse(localStorage.getItem(STORAGE_KEYS.PRODUCTS) || '[]');
+  const modifiedProducts: Product[] = [];
   for (const item of order.items) {
     const prod = products.find((p: Product) => p.id === item.productId);
     if (prod) {
       prod.stock = Math.max(0, prod.stock - item.quantity);
+      prod.updatedAt = new Date().toISOString();
+      modifiedProducts.push(prod);
     }
   }
   localStorage.setItem(STORAGE_KEYS.PRODUCTS, JSON.stringify(products));
+  syncOrderToSupabase(order).catch(() => undefined);
+  for (const prod of modifiedProducts) {
+    syncProductToSupabase(prod).catch(() => undefined);
+  }
 }
 
 export function getCustomers(tenantId: string): Customer[] {
@@ -317,6 +344,7 @@ export function saveCustomer(customer: Customer) {
     all.push(customer);
   }
   localStorage.setItem(STORAGE_KEYS.CUSTOMERS, JSON.stringify(all));
+  syncCustomerToSupabase(customer).catch(() => undefined);
 }
 
 export function getEmployees(tenantId: string): Employee[] {
@@ -334,6 +362,7 @@ export function saveEmployee(employee: Employee) {
     all.push(employee);
   }
   localStorage.setItem(STORAGE_KEYS.EMPLOYEES, JSON.stringify(all));
+  syncEmployeeToSupabase(employee).catch(() => undefined);
 }
 
 export function getExpenses(tenantId: string): Expense[] {
@@ -351,6 +380,7 @@ export function saveExpense(expense: Expense) {
     all.push(expense);
   }
   localStorage.setItem(STORAGE_KEYS.EXPENSES, JSON.stringify(all));
+  syncExpenseToSupabase(expense).catch(() => undefined);
 }
 
 function ensureDiscountSeedData() {
@@ -499,6 +529,7 @@ export function saveDiscountRequest(request: DiscountRequest) {
     all.unshift(request);
   }
   localStorage.setItem(STORAGE_KEYS.DISCOUNT_REQUESTS, JSON.stringify(all));
+  syncDiscountRequestToSupabase(request).catch(() => undefined);
 }
 
 export function getPromoCodes(tenantId: string): PromoCode[] {
@@ -517,6 +548,7 @@ export function savePromoCode(promo: PromoCode) {
     all.unshift(promo);
   }
   localStorage.setItem(STORAGE_KEYS.PROMO_CODES, JSON.stringify(all));
+  syncPromoCodeToSupabase(promo).catch(() => undefined);
 }
 
 export function getDiscountPolicy(tenantId: string): DiscountPolicy {
@@ -543,5 +575,6 @@ export function saveDiscountPolicy(policy: DiscountPolicy) {
     all.push(policy);
   }
   localStorage.setItem(STORAGE_KEYS.DISCOUNT_POLICIES, JSON.stringify(all));
+  syncDiscountPolicyToSupabase(policy).catch(() => undefined);
 }
 

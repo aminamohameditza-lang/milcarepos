@@ -18,7 +18,13 @@ import {
   DiscountPolicy,
   Language 
 } from './types';
-import { AuthenticatedUser } from './services/auth';
+import {
+  AuthenticatedUser,
+  getExistingSupabaseSessionUser,
+  signOutSupabaseAuth,
+} from './services/auth';
+import { isSupabaseConfigured } from './services/supabaseClient';
+import { pullWorkspaceFromSupabase } from './services/supabaseSync';
 import { 
   getTenants, 
   getCurrentTenant, 
@@ -227,6 +233,22 @@ export default function App() {
     }
   }, []);
 
+  // Restore active Supabase Auth session & hydrate cloud data when configured
+  useEffect(() => {
+    if (!isSupabaseConfigured()) return;
+    getExistingSupabaseSessionUser()
+      .then(async (sessionUser) => {
+        if (!sessionUser) return;
+        setAuthUser(sessionUser);
+        setIsAuthenticated(true);
+        const synced = await pullWorkspaceFromSupabase();
+        if (synced.ok && synced.counts.tenants > 0) {
+          refreshWorkspace();
+        }
+      })
+      .catch(() => undefined);
+  }, []);
+
   // Listen for Service Worker background sync completion / deferred events
   useEffect(() => {
     const unsubscribe = subscribeToSyncUpdates(() => {
@@ -417,6 +439,15 @@ export default function App() {
         onSuccessAuth={(user) => {
           setAuthUser(user);
           setIsAuthenticated(true);
+          if (isSupabaseConfigured()) {
+            pullWorkspaceFromSupabase()
+              .then((res) => {
+                if (res.ok && res.counts.tenants > 0) {
+                  refreshWorkspace();
+                }
+              })
+              .catch(() => undefined);
+          }
           if (user.role.toLowerCase().includes('cashier') && user.permissions.includes('pos')) {
             setActiveTab('pos');
           } else if (user.role.toLowerCase().includes('keeper') && user.permissions.includes('inventory')) {
@@ -435,6 +466,12 @@ export default function App() {
   const pendingSyncCount = syncStats.pendingCount + syncStats.failedCount;
   const isOfflineMode = !isBrowserOnline || simulateOffline;
 
+  const handleLogout = () => {
+    signOutSupabaseAuth().catch(() => undefined);
+    setIsAuthenticated(false);
+    setAuthUser(null);
+  };
+
   return (
     <div className="min-h-screen bg-[#f3f2ee] dark:bg-[#090d11] text-slate-900 dark:text-slate-100 font-sans selection:bg-[#095B3B] selection:text-white">
       
@@ -451,7 +488,7 @@ export default function App() {
         onLanguageToggle={handleLanguageToggle}
         onOpenMobileSidebar={() => setIsMobileSidebarOpen(true)}
         onNavigateTab={setActiveTab}
-        onExit={() => setIsAuthenticated(false)}
+        onExit={handleLogout}
       />
 
       {/* Live Offline Mode Status Strip */}
@@ -505,7 +542,7 @@ export default function App() {
           pendingDiscountsCount={pendingDiscountsCount}
           pendingSyncCount={pendingSyncCount}
           staffCount={employees.length}
-          onExit={() => setIsAuthenticated(false)}
+          onExit={handleLogout}
           isOpenMobile={isMobileSidebarOpen}
           onCloseMobile={() => setIsMobileSidebarOpen(false)}
         />
@@ -703,6 +740,7 @@ export default function App() {
               users={users}
               language={language}
               onUpdateTenant={handleUpdateTenant}
+              onWorkspaceSynced={refreshWorkspace}
             />
           )}
         </main>
