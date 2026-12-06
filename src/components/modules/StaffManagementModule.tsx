@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Tenant, Branch, Employee, Language } from '../../types';
+import { getSupabaseClient } from '../../services/supabaseClient';
 import {
   STAFF_ROLE_OPTIONS,
   STAFF_DUTY_CATALOG,
@@ -172,31 +173,92 @@ export function StaffManagementModule({
     };
 
     if (!editingStaff) {
-      try {
-        const res = await fetch('/api/admin/create-staff', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            tenantId: tenant.id,
-            branchId,
-            name: emp.name,
-            email: emp.email,
-            password,
-            phone: emp.phone,
-            position: emp.position,
-            salary: emp.salary,
-            status: emp.status,
-            duties: emp.duties,
-            customDuties: emp.customDuties,
-            assignedBy: currentUserName,
-          }),
-        });
-        const data = await res.json();
-        if (data.ok && data.userId) {
-          emp.id = data.userId;
+      let created = false;
+      const client = getSupabaseClient();
+      let accessToken = '';
+
+      if (client) {
+        try {
+          const { data: sessionData } = await client.auth.getSession();
+          accessToken = sessionData?.session?.access_token || '';
+        } catch {
+          // ignore
         }
-      } catch (err) {
-        console.error('Failed to create Supabase Auth user via API:', err);
+      }
+
+      // 1. Try invoking the secure Supabase Edge Function directly
+      if (client) {
+        try {
+          const { data: edgeData, error: edgeError } = await client.functions.invoke('create-staff-user', {
+            body: {
+              fullName: emp.name,
+              name: emp.name,
+              email: emp.email,
+              password,
+              phone: emp.phone,
+              role: emp.position,
+              position: emp.position,
+              businessId: tenant.id,
+              tenantId: tenant.id,
+              branchId,
+              duties: emp.duties,
+              customDuties: emp.customDuties,
+              accountStatus: emp.status,
+              status: emp.status,
+              salary: emp.salary,
+              assignedBy: currentUserName,
+            },
+          });
+
+          if (edgeData?.ok && (edgeData?.userId || edgeData?.user?.id)) {
+            emp.id = edgeData.userId || edgeData.user.id;
+            created = true;
+          } else if (edgeError && !edgeError.message.includes('Failed to send a request') && !edgeError.message.includes('404')) {
+            notify(`Edge Function Notice: ${edgeError.message}`);
+          }
+        } catch (edgeErr) {
+          console.warn('Edge Function invocation notice:', edgeErr);
+        }
+      }
+
+      // 2. Fallback to /api/admin/create-staff with caller JWT verification
+      if (!created) {
+        try {
+          const res = await fetch('/api/admin/create-staff', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+            },
+            body: JSON.stringify({
+              businessId: tenant.id,
+              tenantId: tenant.id,
+              branchId,
+              fullName: emp.name,
+              name: emp.name,
+              email: emp.email,
+              password,
+              phone: emp.phone,
+              position: emp.position,
+              role: emp.position,
+              salary: emp.salary,
+              status: emp.status,
+              accountStatus: emp.status,
+              duties: emp.duties,
+              customDuties: emp.customDuties,
+              assignedBy: currentUserName,
+            }),
+          });
+          const data = await res.json();
+          if (data.ok && (data.userId || data.user?.id)) {
+            emp.id = data.userId || data.user.id;
+            created = true;
+          } else if (data.error) {
+            notify(`Warning: ${data.error}`);
+          }
+        } catch (err) {
+          console.error('Failed to create Supabase Auth user via API:', err);
+        }
       }
     }
 

@@ -23,6 +23,14 @@ create table if not exists public.tenants (
   created_at timestamptz not null default now()
 );
 
+-- 1B. Businesses (Direct Business organization representation)
+create table if not exists public.businesses (
+  id text primary key,
+  business_name text not null,
+  owner_id uuid references auth.users(id) on delete set null,
+  created_at timestamptz not null default now()
+);
+
 -- 2. Branches
 create table if not exists public.branches (
   id text primary key,
@@ -49,6 +57,48 @@ create table if not exists public.tenant_users (
 );
 create index if not exists idx_tenant_users_tenant on public.tenant_users(tenant_id);
 create index if not exists idx_tenant_users_email on public.tenant_users(lower(email));
+
+-- 3B. Roles & Permissions Architecture
+create table if not exists public.roles (
+  id text primary key,
+  role_name text not null,
+  description text default '',
+  business_id text references public.tenants(id) on delete cascade
+);
+
+create table if not exists public.permissions (
+  id text primary key,
+  permission_name text not null unique,
+  description text default ''
+);
+
+create table if not exists public.role_permissions (
+  id text primary key default gen_random_uuid()::text,
+  role_id text not null references public.roles(id) on delete cascade,
+  permission_id text not null references public.permissions(id) on delete cascade
+);
+
+-- 3C. Profiles (Direct mapping to auth.users.id)
+create table if not exists public.profiles (
+  id uuid primary key references auth.users(id) on delete cascade,
+  full_name text not null,
+  email text not null,
+  phone text default '',
+  business_id text not null,
+  role_id text not null default 'cashier',
+  account_status text not null default 'active',
+  created_at timestamptz not null default now()
+);
+create index if not exists idx_profiles_business on public.profiles(business_id);
+create index if not exists idx_profiles_email on public.profiles(lower(email));
+
+create table if not exists public.user_permissions (
+  id text primary key default gen_random_uuid()::text,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  permission_id text not null references public.permissions(id) on delete cascade,
+  granted_by uuid references auth.users(id) on delete set null,
+  created_at timestamptz not null default now()
+);
 
 -- 4. Products (Unique SKU, Barcode, and QR Code per Tenant + Photo Refs)
 create table if not exists public.products (
@@ -312,6 +362,72 @@ create policy "discount_policies_tenant_access" on public.discount_policies
   for all to authenticated
   using (public.user_can_access_tenant(tenant_id))
   with check (public.user_can_access_tenant(tenant_id));
+
+-- RLS for Businesses & Profiles
+alter table public.businesses enable row level security;
+alter table public.profiles enable row level security;
+alter table public.roles enable row level security;
+alter table public.permissions enable row level security;
+alter table public.role_permissions enable row level security;
+alter table public.user_permissions enable row level security;
+
+drop policy if exists "businesses_auth_access" on public.businesses;
+create policy "businesses_auth_access" on public.businesses
+  for all to authenticated
+  using (
+    owner_id = auth.uid()
+    or public.user_can_access_tenant(id)
+  )
+  with check (owner_id = auth.uid() or auth.uid() is not null);
+
+drop policy if exists "profiles_tenant_access" on public.profiles;
+create policy "profiles_tenant_access" on public.profiles
+  for all to authenticated
+  using (
+    id = auth.uid()
+    or public.user_can_access_tenant(business_id)
+  )
+  with check (
+    id = auth.uid()
+    or public.user_can_access_tenant(business_id)
+  );
+
+drop policy if exists "roles_tenant_access" on public.roles;
+create policy "roles_tenant_access" on public.roles
+  for all to authenticated
+  using (business_id is null or public.user_can_access_tenant(business_id))
+  with check (business_id is null or public.user_can_access_tenant(business_id));
+
+drop policy if exists "permissions_public_read" on public.permissions;
+create policy "permissions_public_read" on public.permissions
+  for select to authenticated using (true);
+
+drop policy if exists "role_permissions_read" on public.role_permissions;
+create policy "role_permissions_read" on public.role_permissions
+  for select to authenticated using (true);
+
+drop policy if exists "user_permissions_access" on public.user_permissions;
+create policy "user_permissions_access" on public.user_permissions
+  for all to authenticated
+  using (user_id = auth.uid() or exists (select 1 from public.profiles p where p.id = user_id and public.user_can_access_tenant(p.business_id)))
+  with check (auth.uid() is not null);
+
+-- Seed System Permissions
+insert into public.permissions (id, permission_name, description)
+values
+  ('perm-view-dashboard', 'View Dashboard', 'Access main analytics dashboard'),
+  ('perm-pos', 'Access POS', 'Process sales and transactions'),
+  ('perm-create-sales', 'Create Sales', 'Create new customer orders and receipts'),
+  ('perm-view-sales', 'View Sales', 'View sales records and transaction history'),
+  ('perm-products', 'Manage Products', 'Create and edit product catalog and barcodes'),
+  ('perm-inventory', 'Manage Inventory', 'Stock adjustments and safety alerts'),
+  ('perm-customers', 'Manage Customers', 'Customer loyalty and credit accounts'),
+  ('perm-suppliers', 'Manage Suppliers', 'Supplier records and distribution orders'),
+  ('perm-expenses', 'Manage Expenses', 'Record and categorize business expenditures'),
+  ('perm-reports', 'View Reports', 'Financial summaries, P&L, tax reports'),
+  ('perm-employees', 'Manage Employees', 'Staff directory, duties and role permissions'),
+  ('perm-settings', 'Manage Settings', 'Business profiles, branches, tax and RBAC policies')
+on conflict (permission_name) do nothing;
 
 -- =============================================================================
 -- Storage Bucket for Uploaded Product Photos
