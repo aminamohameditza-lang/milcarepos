@@ -85,7 +85,7 @@ export function FinanceModule({ tenant, expenses, orders, currentBranchId, langu
         <head>
           <title>Financial & P&L Report - ${tenant.name}</title>
           <style>
-            body { font-family: sans-serif; padding: 20px; color: #111; }
+            body { font-family: 'Poppins', -apple-system, BlinkMacSystemFont, sans-serif; padding: 20px; color: #111; }
             h1 { color: #0d6b43; }
             table { width: 100%; border-collapse: collapse; margin-top: 20px; }
             th, td { border: 1px solid #ddd; padding: 8px; text-align: left; font-size: 12px; }

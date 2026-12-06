@@ -247,14 +247,14 @@ export function AuthModal({
         )}
 
         {isSupabaseConfigured() && !showConfigForm && (
-          <div className="flex items-center justify-between bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 px-3 py-2 rounded-xl text-xs text-emerald-800 dark:text-emerald-200">
-            <span className="flex items-center gap-1.5 font-medium">
+          <div className="flex items-center justify-between gap-2 flex-wrap bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 px-3 py-2 rounded-xl text-xs text-emerald-800 dark:text-emerald-200">
+            <span className="flex items-center gap-1.5 font-medium shrink-0">
               <CheckCircle2 className="w-4 h-4 text-emerald-600" /> Supabase Connected
             </span>
             <button
               type="button"
               onClick={() => setShowConfigForm(true)}
-              className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer"
+              className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer shrink-0"
             >
               Update Credentials
             </button>
