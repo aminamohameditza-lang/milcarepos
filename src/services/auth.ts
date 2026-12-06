@@ -115,9 +115,23 @@ export async function signInWithSupabaseAuth(
       };
     }
 
+    const authUser = resolveAuthenticatedUserFromSupabaseUser(data.user);
+    const tenants = getTenants();
+    for (const t of tenants) {
+      const emps = getEmployees(t.id);
+      const matchedEmp = emps.find(e => e.email.trim().toLowerCase() === authUser.email.toLowerCase());
+      if (matchedEmp && (matchedEmp.status === 'inactive' || matchedEmp.status === 'suspended')) {
+        await client.auth.signOut();
+        return {
+          ok: false,
+          error: 'Your staff account is inactive or suspended. Please contact the Super Administrator.',
+        };
+      }
+    }
+
     return {
       ok: true,
-      user: resolveAuthenticatedUserFromSupabaseUser(data.user),
+      user: authUser,
     };
   } catch (err) {
     return {
