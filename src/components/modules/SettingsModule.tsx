@@ -9,6 +9,7 @@ import {
 import {
   getSupabaseConfigInfo,
   testSupabaseConnection,
+  setSessionSupabaseConfig,
   SupabaseConnectionTestResult,
 } from '../../services/supabaseClient';
 import {
@@ -72,6 +73,31 @@ export function SettingsModule({
   const [sbTestResult, setSbTestResult] = useState<SupabaseConnectionTestResult | null>(null);
   const [sbActionNotice, setSbActionNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [copiedSchema, setCopiedSchema] = useState(false);
+
+  const [showSupabaseForm, setShowSupabaseForm] = useState(false);
+  const [editSupabaseUrl, setEditSupabaseUrl] = useState(supabaseConfig.url || 'https://inbpqtepkhifirknvptj.supabase.co');
+  const [editSupabaseAnonKey, setEditSupabaseAnonKey] = useState('sb_publishable_hRTE49bUBVEdhF00NogiUA_-55J6JnU');
+
+  const handleSaveSupabaseConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSbBusy('test');
+    setSbActionNotice(null);
+    const testRes = await testSupabaseConnection({ url: editSupabaseUrl, anonKey: editSupabaseAnonKey });
+    if (!testRes.ok && !testRes.databaseReachable) {
+      setSbActionNotice({ ok: false, text: testRes.message });
+      setSbBusy(null);
+      return;
+    }
+    const res = setSessionSupabaseConfig(editSupabaseUrl, editSupabaseAnonKey);
+    if (!res.ok) {
+      setSbActionNotice({ ok: false, text: res.error || 'Invalid configuration.' });
+      setSbBusy(null);
+      return;
+    }
+    setSbActionNotice({ ok: true, text: 'Supabase environment variables configured successfully!' });
+    setSbBusy(null);
+    setShowSupabaseForm(false);
+  };
 
   useEffect(() => {
     setName(tenant.name);
@@ -410,28 +436,84 @@ export function SettingsModule({
                 : 'Set VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY in environment variables'}
             </div>
           </div>
-          {supabaseConfig.configured && (
+          <div className="flex items-center gap-2 self-start sm:self-center">
             <button
               type="button"
-              disabled={sbBusy !== null}
-              onClick={async () => {
-                setSbBusy('test');
-                setSbActionNotice(null);
-                const res = await testSupabaseConnection();
-                setSbTestResult(res);
-                setSbBusy(null);
-              }}
-              className="px-4 py-2 rounded-xl bg-[#0d6b43] hover:bg-[#094e31] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60 self-start sm:self-center shrink-0"
+              onClick={() => setShowSupabaseForm(prev => !prev)}
+              className="px-3.5 py-2 rounded-xl bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 text-slate-800 dark:text-slate-100 text-xs font-bold cursor-pointer transition"
             >
-              {sbBusy === 'test' ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <PlugZap className="w-3.5 h-3.5" />
-              )}
-              Verify Supabase & Storage
+              {showSupabaseForm ? 'Hide Config' : 'Configure Env Vars'}
             </button>
-          )}
+            {supabaseConfig.configured && (
+              <button
+                type="button"
+                disabled={sbBusy !== null}
+                onClick={async () => {
+                  setSbBusy('test');
+                  setSbActionNotice(null);
+                  const res = await testSupabaseConnection();
+                  setSbTestResult(res);
+                  setSbBusy(null);
+                }}
+                className="px-4 py-2 rounded-xl bg-[#0d6b43] hover:bg-[#094e31] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                {sbBusy === 'test' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <PlugZap className="w-3.5 h-3.5" />
+                )}
+                Verify Supabase & Storage
+              </button>
+            )}
+          </div>
         </div>
+
+        {showSupabaseForm && (
+          <form onSubmit={handleSaveSupabaseConfig} className="bg-slate-50 dark:bg-slate-800/80 p-4 rounded-xl border border-slate-200 dark:border-slate-700 space-y-3">
+            <div className="text-xs font-bold text-slate-800 dark:text-slate-100">
+              Update Supabase Environment Variables
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-500 mb-1">SUPABASE PROJECT URL</label>
+              <input
+                type="text"
+                required
+                value={editSupabaseUrl}
+                onChange={e => setEditSupabaseUrl(e.target.value)}
+                placeholder="https://your-ref.supabase.co"
+                className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-500 mb-1">SUPABASE ANON / PUBLISHABLE KEY</label>
+              <input
+                type="password"
+                required
+                value={editSupabaseAnonKey}
+                onChange={e => setEditSupabaseAnonKey(e.target.value)}
+                placeholder="sb_publishable_..."
+                className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-mono"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowSupabaseForm(false)}
+                className="px-3 py-2 bg-slate-200 dark:bg-slate-700 text-xs font-bold rounded-xl"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={sbBusy !== null}
+                className="px-4 py-2 bg-[#0d6b43] hover:bg-[#094e31] text-white text-xs font-bold rounded-xl flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                {sbBusy === 'test' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                Save & Connect
+              </button>
+            </div>
+          </form>
+        )}
 
         {sbTestResult && (
           <div

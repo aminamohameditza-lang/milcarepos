@@ -7,7 +7,11 @@ import {
   sendSupabasePasswordReset,
   signInWithSupabaseGoogle,
 } from '../services/auth';
-import { isSupabaseConfigured } from '../services/supabaseClient';
+import {
+  isSupabaseConfigured,
+  setSessionSupabaseConfig,
+  testSupabaseConnection,
+} from '../services/supabaseClient';
 import { Mail, Lock, ArrowRight, Eye, EyeOff, Loader2, AlertCircle, CheckCircle2, User } from 'lucide-react';
 import confetti from 'canvas-confetti';
 
@@ -37,6 +41,12 @@ export function AuthModal({
   const [authError, setAuthError] = useState<string | null>(initialNotice);
   const [loading, setLoading] = useState(false);
 
+  const [showConfigForm, setShowConfigForm] = useState(!supabaseActive);
+  const [configUrl, setConfigUrl] = useState('https://inbpqtepkhifirknvptj.supabase.co');
+  const [configAnonKey, setConfigAnonKey] = useState('sb_publishable_hRTE49bUBVEdhF00NogiUA_-55J6JnU');
+  const [configTesting, setConfigTesting] = useState(false);
+  const [configMessage, setConfigMessage] = useState<string | null>(null);
+
   useEffect(() => {
     if (initialNotice) {
       setAuthError(initialNotice);
@@ -52,6 +62,28 @@ export function AuthModal({
     setConfirmPassword('');
   };
 
+  const handleApplyConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setConfigTesting(true);
+    setConfigMessage(null);
+    const testRes = await testSupabaseConnection({ url: configUrl, anonKey: configAnonKey });
+    if (!testRes.databaseReachable && !testRes.ok) {
+      setConfigMessage(testRes.message);
+      setConfigTesting(false);
+      return;
+    }
+    const res = setSessionSupabaseConfig(configUrl, configAnonKey);
+    if (!res.ok) {
+      setConfigMessage(res.error || 'Invalid configuration.');
+      setConfigTesting(false);
+      return;
+    }
+    setConfigTesting(false);
+    setSuccessNotice('Supabase credentials configured successfully!');
+    setShowConfigForm(false);
+    window.location.reload();
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (loading) return;
@@ -59,8 +91,9 @@ export function AuthModal({
     setAuthError(null);
     setSuccessNotice(null);
 
-    if (!supabaseActive) {
+    if (!isSupabaseConfigured()) {
       setAuthError('Supabase Authentication is not configured. Please add your Supabase credentials.');
+      setShowConfigForm(true);
       return;
     }
 
@@ -121,8 +154,9 @@ export function AuthModal({
     if (loading) return;
     setAuthError(null);
     setSuccessNotice(null);
-    if (!supabaseActive) {
+    if (!isSupabaseConfigured()) {
       setAuthError('Supabase Authentication is not configured.');
+      setShowConfigForm(true);
       return;
     }
     setLoading(true);
@@ -196,14 +230,91 @@ export function AuthModal({
           </div>
         )}
 
-        {!supabaseActive && (
-          <div
-            role="alert"
-            className="flex items-start gap-2 text-xs font-medium text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 px-3 py-2.5 rounded-xl"
-          >
-            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>Supabase Authentication is not configured. Configure VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.</span>
+        {!isSupabaseConfigured() && !showConfigForm && (
+          <div className="bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 p-3.5 rounded-xl space-y-2">
+            <div className="flex items-start gap-2 text-xs font-medium text-amber-800 dark:text-amber-200">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>Supabase Authentication is not configured. Configure VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowConfigForm(true)}
+              className="w-full py-2 bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs rounded-lg transition cursor-pointer"
+            >
+              Configure Supabase Credentials Now
+            </button>
           </div>
+        )}
+
+        {isSupabaseConfigured() && !showConfigForm && (
+          <div className="flex items-center justify-between bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 px-3 py-2 rounded-xl text-xs text-emerald-800 dark:text-emerald-200">
+            <span className="flex items-center gap-1.5 font-medium">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600" /> Supabase Connected
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowConfigForm(true)}
+              className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer"
+            >
+              Update Credentials
+            </button>
+          </div>
+        )}
+
+        {showConfigForm && (
+          <form onSubmit={handleApplyConfig} className="bg-slate-50 dark:bg-slate-800/80 p-4 rounded-2xl border border-slate-200 dark:border-slate-700 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-slate-800 dark:text-slate-200">Set Supabase Environment Variables</span>
+              {isSupabaseConfigured() && (
+                <button
+                  type="button"
+                  onClick={() => setShowConfigForm(false)}
+                  className="text-xs text-slate-400 hover:text-slate-700"
+                >
+                  Cancel
+                </button>
+              )}
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-500 mb-1">SUPABASE PROJECT URL</label>
+              <input
+                type="text"
+                required
+                value={configUrl}
+                onChange={e => setConfigUrl(e.target.value)}
+                placeholder="https://your-ref.supabase.co"
+                className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-500 mb-1">SUPABASE ANON / PUBLISHABLE KEY</label>
+              <input
+                type="password"
+                required
+                value={configAnonKey}
+                onChange={e => setConfigAnonKey(e.target.value)}
+                placeholder="sb_publishable_..."
+                className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-mono"
+              />
+            </div>
+            {configMessage && (
+              <div className="text-[11px] text-rose-600 font-semibold">{configMessage}</div>
+            )}
+            <button
+              type="submit"
+              disabled={configTesting}
+              className="w-full py-2.5 bg-[#0d6b43] hover:bg-[#094e31] text-white font-bold text-xs rounded-xl flex items-center justify-center space-x-1.5 transition cursor-pointer disabled:opacity-60"
+            >
+              {configTesting ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>Testing & Saving...</span>
+                </>
+              ) : (
+                <span>Save & Connect Supabase</span>
+              )}
+            </button>
+          </form>
         )}
 
         {authError && (

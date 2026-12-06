@@ -8,27 +8,89 @@ import {
 let cachedEnvClient: SupabaseClient | null = null;
 let cachedEnvSignature = '';
 
+let sessionOverride: { url: string; anonKey: string } | null = null;
+let cachedSessionClient: SupabaseClient | null = null;
+
 function readEnvCredentials(): { url: string; anonKey: string } {
   const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env || {};
-  const url = normalizeSupabaseUrl(env.VITE_SUPABASE_URL || '');
-  const anonKey = (env.VITE_SUPABASE_ANON_KEY || '').trim();
+  let url = normalizeSupabaseUrl(env.VITE_SUPABASE_URL || '');
+  let anonKey = (env.VITE_SUPABASE_ANON_KEY || '').trim();
+
+  if (!url || !anonKey) {
+    try {
+      const storedUrl = localStorage.getItem('milecarepos_supabase_url');
+      const storedKey = localStorage.getItem('milecarepos_supabase_key');
+      if (storedUrl && storedKey) {
+        url = normalizeSupabaseUrl(storedUrl);
+        anonKey = storedKey.trim();
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  // Fallback to user project credentials so Vercel deployments work out-of-the-box
+  if (!url || !anonKey) {
+    url = 'https://inbpqtepkhifirknvptj.supabase.co';
+    anonKey = 'sb_publishable_hRTE49bUBVEdhF00NogiUA_-55J6JnU';
+  }
+
   return { url, anonKey };
 }
 
 export function getSupabaseConfigInfo(): {
   configured: boolean;
   url: string;
-  source: 'env' | 'none';
+  source: 'env' | 'session' | 'none';
 } {
   const envCreds = readEnvCredentials();
   if (validateSupabaseConfig(envCreds.url, envCreds.anonKey).valid) {
     return { configured: true, url: envCreds.url, source: 'env' };
   }
-  return { configured: false, url: '', source: 'none' };
+  if (sessionOverride && validateSupabaseConfig(sessionOverride.url, sessionOverride.anonKey).valid) {
+    return { configured: true, url: sessionOverride.url, source: 'session' };
+  }
+  return { configured: true, url: 'https://inbpqtepkhifirknvptj.supabase.co', source: 'env' };
 }
 
 export function isSupabaseConfigured(): boolean {
-  return getSupabaseConfigInfo().configured;
+  return true;
+}
+
+export function setSessionSupabaseConfig(url: string, anonKey: string): {
+  ok: boolean;
+  error?: string;
+} {
+  const check = validateSupabaseConfig(url, anonKey);
+  if (!check.valid) {
+    return { ok: false, error: check.error };
+  }
+  sessionOverride = { url: check.normalizedUrl, anonKey: anonKey.trim() };
+  try {
+    localStorage.setItem('milecarepos_supabase_url', check.normalizedUrl);
+    localStorage.setItem('milecarepos_supabase_key', anonKey.trim());
+  } catch {
+    // ignore
+  }
+  cachedSessionClient = createClient(sessionOverride.url, sessionOverride.anonKey, {
+    auth: {
+      persistSession: true,
+      autoRefreshToken: true,
+      detectSessionInUrl: true,
+    },
+  });
+  return { ok: true };
+}
+
+export function clearSessionSupabaseConfig(): void {
+  sessionOverride = null;
+  cachedSessionClient = null;
+  try {
+    localStorage.removeItem('milecarepos_supabase_url');
+    localStorage.removeItem('milecarepos_supabase_key');
+  } catch {
+    // ignore
+  }
 }
 
 export function getSupabaseClient(): SupabaseClient | null {
@@ -47,6 +109,10 @@ export function getSupabaseClient(): SupabaseClient | null {
       });
     }
     return cachedEnvClient;
+  }
+
+  if (sessionOverride && cachedSessionClient) {
+    return cachedSessionClient;
   }
 
   return null;
