@@ -1,5 +1,5 @@
 import type { User } from '@supabase/supabase-js';
-import { getTenants, getEmployees } from './db';
+import { getTenants, getEmployees, saveTenant } from './db';
 import { resolveEmployeeDuties } from '../utils/staffDuties';
 import { getSupabaseClient, isSupabaseConfigured } from './supabaseClient';
 import {
@@ -66,17 +66,52 @@ export function resolveAuthenticatedUserFromSupabaseUser(supaUser: User): Authen
     }
   }
 
-  // 3. Exact match against tenant owner email or default business owner for verified Supabase user
-  const matchedOwnerTenant = tenants.find((t) => t.email.trim().toLowerCase() === cleanEmail);
+  // 3. Match against tenant owner email or automatically provision new independent business for Super Administrator
+  let matchedOwnerTenant = tenants.find((t) => t.email.trim().toLowerCase() === cleanEmail);
+  if (!matchedOwnerTenant) {
+    const newTenantId = `tenant-${supaUser.id.slice(0, 8)}`;
+    const businessName = metadataName ? `${metadataName}'s Business` : `${cleanEmail.split('@')[0]}'s Business`;
+    const newTenant = {
+      id: newTenantId,
+      name: businessName,
+      slug: `${cleanEmail.split('@')[0].replace(/[^a-z0-9]/g, '')}-${supaUser.id.slice(0, 4)}`,
+      businessType: 'retail' as const,
+      currency: 'TZS' as const,
+      taxRate: 18,
+      language: 'en' as const,
+      phone: '+255 700 000 000',
+      email: cleanEmail,
+      address: 'Main Branch, City Center',
+      subscriptionPlan: 'professional' as const,
+      createdAt: new Date().toISOString(),
+    };
+    saveTenant(newTenant);
+    matchedOwnerTenant = newTenant;
+  }
+
   return {
     id: supaUser.id,
-    name: metadataName || cleanEmail.split('@')[0] || 'Business Owner',
+    name: metadataName || cleanEmail.split('@')[0] || 'Super Administrator',
     email: cleanEmail,
-    accountType: 'business_owner',
-    role: 'General Manager',
-    tenantId: matchedOwnerTenant?.id || tenants[0]?.id || 't-1',
+    accountType: 'super_admin',
+    role: 'Super Administrator',
+    tenantId: matchedOwnerTenant.id,
     branchId: 'all',
-    permissions: ['all_modules', 'manage_staff', 'view_financials', 'approve_discounts', 'manage_branches'],
+    permissions: [
+      'all_modules',
+      'manage_staff',
+      'view_financials',
+      'approve_discounts',
+      'manage_branches',
+      'manage_products',
+      'manage_inventory',
+      'manage_customers',
+      'manage_suppliers',
+      'manage_expenses',
+      'view_reports',
+      'manage_settings',
+      'all',
+    ],
     authProvider: 'supabase',
   };
 }
