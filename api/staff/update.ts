@@ -97,7 +97,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     if (update.phone !== undefined) profileUpdates.phone = update.phone;
     if (update.accountStatus !== undefined) profileUpdates.account_status = update.accountStatus;
 
-    let resolvedRoleId = targetProfile.role_id ? String(targetProfile.role_id) : undefined;
+    let resolvedRoleId: string | null | undefined = targetProfile.role_id
+      ? String(targetProfile.role_id)
+      : undefined;
     if (update.canonicalRole) {
       resolvedRoleId = await resolveOrCreateRoleId(
         supabaseAdmin,

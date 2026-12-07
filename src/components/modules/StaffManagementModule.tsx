@@ -31,6 +31,7 @@ import {
   Loader2,
   Sparkles,
   Trash2,
+  Activity,
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 
@@ -94,6 +95,35 @@ export function StaffManagementModule({
   const [modalError, setModalError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
+  const [isDiagOpen, setIsDiagOpen] = useState(false);
+  const [diagLoading, setDiagLoading] = useState(false);
+  const [diagData, setDiagData] = useState<any>(null);
+  const [diagError, setDiagError] = useState<string | null>(null);
+
+  const handleRunDiagnostics = async () => {
+    setIsDiagOpen(true);
+    setDiagLoading(true);
+    setDiagError(null);
+    try {
+      const res = await fetch('/api/staff/debug');
+      const text = await res.text();
+      let json: any = null;
+      try {
+        json = JSON.parse(text);
+      } catch {
+        json = null;
+      }
+      if (!json) {
+        setDiagError(`Diagnostic request returned HTTP ${res.status}: ${text.slice(0, 300)}`);
+      } else {
+        setDiagData(json);
+      }
+    } catch (err) {
+      setDiagError(err instanceof Error ? err.message : 'Failed to reach /api/staff/debug');
+    } finally {
+      setDiagLoading(false);
+    }
+  };
 
   const currencySymbol =
     tenant.currency === 'TZS' ? 'TSh ' : tenant.currency === 'KES' ? 'KES ' : '$';
@@ -266,20 +296,30 @@ export function StaffManagementModule({
           }),
         });
 
-        const data = (await res.json().catch(() => ({}))) as {
-          ok?: boolean;
-          userId?: string;
-          role?: string;
-          user?: { id?: string };
-          error?: string;
-        };
+        let responseJson: Record<string, any> | null = null;
+        let responseText = '';
+        try {
+          responseText = await res.text();
+          responseJson = JSON.parse(responseText);
+        } catch {
+          // Non-JSON response
+        }
 
+        const data = responseJson || {};
         const createdUserId = data.userId || data.user?.id;
         if (!res.ok || !data.ok || !createdUserId) {
-          setModalError(
+          const rawServerMsg =
             data.error ||
-              `Failed to create Supabase Auth account (HTTP ${res.status}). Staff profile was NOT created.`
-          );
+            data.message ||
+            data.msg ||
+            data.error_description ||
+            (responseText && !responseText.trim().startsWith('<') ? responseText.slice(0, 300).trim() : '');
+
+          const formattedError = rawServerMsg
+            ? `${rawServerMsg} (HTTP ${res.status})`
+            : `Failed to create Supabase Auth account (HTTP ${res.status}). Server returned an unexpected error.`;
+
+          setModalError(formattedError);
           return;
         }
 
@@ -308,14 +348,23 @@ export function StaffManagementModule({
           }),
         });
 
-        const data = (await res.json().catch(() => ({}))) as {
-          ok?: boolean;
-          role?: string;
-          error?: string;
-        };
+        let updateJson: Record<string, any> | null = null;
+        let updateText = '';
+        try {
+          updateText = await res.text();
+          updateJson = JSON.parse(updateText);
+        } catch {
+          // Non-JSON
+        }
 
+        const data = updateJson || {};
         if (!res.ok || !data.ok) {
-          setModalError(data.error || `Failed to update staff account (HTTP ${res.status}).`);
+          const rawMsg =
+            data.error ||
+            data.message ||
+            data.msg ||
+            (updateText && !updateText.trim().startsWith('<') ? updateText.slice(0, 300) : '');
+          setModalError(rawMsg ? `${rawMsg} (HTTP ${res.status})` : `Failed to update staff account (HTTP ${res.status}).`);
           return;
         }
         if (data.role) {
@@ -742,14 +791,26 @@ export function StaffManagementModule({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={openAddModal}
-          className="text-white px-4 py-2.5 rounded-2xl font-bold text-sm flex items-center shadow-sm hover:brightness-95 transition cursor-pointer shrink-0"
-          style={{ backgroundColor: accentHex }}
-        >
-          <Plus className="w-4 h-4 mr-1.5" /> Register New Staff
-        </button>
+        <div className="flex items-center gap-2.5 shrink-0 flex-wrap">
+          <button
+            type="button"
+            onClick={handleRunDiagnostics}
+            className="px-3.5 py-2.5 rounded-2xl font-bold text-xs sm:text-sm flex items-center border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 shadow-sm hover:bg-slate-50 dark:hover:bg-slate-700/80 transition cursor-pointer"
+            title="Perform a diagnostic ping to Supabase Admin API and inspect credentials"
+          >
+            <Activity className="w-4 h-4 mr-1.5 text-blue-500 shrink-0" />
+            <span>Supabase Diagnostics</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={openAddModal}
+            className="text-white px-4 py-2.5 rounded-2xl font-bold text-sm flex items-center shadow-sm hover:brightness-95 transition cursor-pointer shrink-0"
+            style={{ backgroundColor: accentHex }}
+          >
+            <Plus className="w-4 h-4 mr-1.5" /> Register New Staff
+          </button>
+        </div>
       </div>
 
       {/* Live Inline Status & Error Notices */}
@@ -955,10 +1016,22 @@ export function StaffManagementModule({
               {modalError && (
                 <div
                   role="alert"
-                  className="flex items-start gap-2 px-3.5 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-semibold"
+                  className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-semibold space-y-2"
                 >
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>{modalError}</span>
+                  <div className="flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span className="flex-1">{modalError}</span>
+                  </div>
+                  <div className="pt-1 flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleRunDiagnostics}
+                      className="px-2.5 py-1 text-[11px] font-bold rounded-lg bg-rose-100 hover:bg-rose-200 dark:bg-rose-900/60 dark:hover:bg-rose-800 text-rose-800 dark:text-rose-200 transition cursor-pointer flex items-center gap-1.5"
+                    >
+                      <Activity className="w-3.5 h-3.5" />
+                      <span>Run Supabase Diagnostics (/api/staff/debug)</span>
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -1340,6 +1413,224 @@ export function StaffManagementModule({
               >
                 {isSubmitting && <Loader2 className="w-4 h-4 animate-spin" />}
                 <span>{isSubmitting ? 'Deleting...' : 'Delete Staff'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Supabase Admin API Diagnostics Modal */}
+      {isDiagOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Supabase Admin API Diagnostics"
+        >
+          <div className="bg-white dark:bg-slate-900 max-w-2xl w-full p-6 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl text-slate-900 dark:text-white space-y-5 my-auto max-h-[90vh] overflow-y-auto">
+            <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+                  <Activity className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-lg font-extrabold flex items-center gap-2">
+                    <span>Supabase Admin API Diagnostics</span>
+                    <span className="text-[11px] font-mono px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                      /api/staff/debug
+                    </span>
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Live server-side ping using SUPABASE_SERVICE_ROLE_KEY without leaking credentials.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsDiagOpen(false)}
+                className="p-1 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-white transition cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {diagLoading && (
+              <div className="p-8 text-center space-y-3">
+                <Loader2 className="w-8 h-8 animate-spin mx-auto text-blue-600" />
+                <p className="text-sm font-semibold text-slate-600 dark:text-slate-300">
+                  Performing diagnostic ping to Supabase Admin API and database...
+                </p>
+              </div>
+            )}
+
+            {!diagLoading && diagError && (
+              <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 space-y-2 text-xs">
+                <div className="font-bold text-sm flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>Diagnostic Request Failed</span>
+                </div>
+                <p className="font-mono">{diagError}</p>
+                <button
+                  type="button"
+                  onClick={handleRunDiagnostics}
+                  className="px-3 py-1.5 rounded-xl bg-rose-600 text-white font-bold text-xs mt-2 cursor-pointer hover:bg-rose-700"
+                >
+                  Retry Diagnostic Ping
+                </button>
+              </div>
+            )}
+
+            {!diagLoading && diagData && (
+              <div className="space-y-4 text-xs">
+                {/* Verdict Card */}
+                <div
+                  className={`p-4 rounded-2xl border ${
+                    diagData.verdict?.status === 'READY'
+                      ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+                      : diagData.verdict?.status === 'WARNING'
+                      ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+                      : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-900 dark:text-rose-200'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <span className="font-extrabold text-sm uppercase tracking-wider">
+                      Verdict: {diagData.verdict?.status || 'UNKNOWN'}
+                    </span>
+                    <span className="text-[11px] opacity-75 font-mono">
+                      {diagData.runtime || 'node'}
+                    </span>
+                  </div>
+                  <p className="text-xs leading-relaxed font-medium">
+                    {diagData.verdict?.summary}
+                  </p>
+
+                  {diagData.verdict?.actionableSteps && diagData.verdict.actionableSteps.length > 0 && (
+                    <div className="mt-3 pt-3 border-t border-current/15 space-y-1.5">
+                      <div className="font-bold text-[11px] uppercase tracking-wider">Actionable Steps to Fix:</div>
+                      <ul className="list-disc list-inside space-y-1">
+                        {diagData.verdict.actionableSteps.map((step: string, idx: number) => (
+                          <li key={idx} className="leading-snug">{step}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+
+                {/* Configuration Details Grid */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/60 space-y-1.5">
+                    <div className="font-bold text-slate-700 dark:text-slate-200 flex items-center justify-between">
+                      <span>Supabase Project URL</span>
+                      {diagData.config?.supabaseUrlConfigured ? (
+                        <span className="text-emerald-600 dark:text-emerald-400 font-bold">✓ Configured</span>
+                      ) : (
+                        <span className="text-rose-600 dark:text-rose-400 font-bold">✗ Missing</span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-slate-500 font-mono break-all">
+                      Host: {diagData.config?.supabaseUrlHost || 'Not Set'}
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      Source: {diagData.config?.urlSource || 'N/A'}
+                    </div>
+                  </div>
+
+                  <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/60 space-y-1.5">
+                    <div className="font-bold text-slate-700 dark:text-slate-200 flex items-center justify-between">
+                      <span>Service Role Key</span>
+                      {diagData.config?.serviceRoleKeyConfigured ? (
+                        <span className="text-emerald-600 dark:text-emerald-400 font-bold">✓ Configured</span>
+                      ) : (
+                        <span className="text-rose-600 dark:text-rose-400 font-bold">✗ Missing</span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      Type:{' '}
+                      <span
+                        className={`font-mono font-bold ${
+                          diagData.config?.serviceRoleKeyFormat === 'jwt_anon' ||
+                          diagData.config?.serviceRoleKeyFormat === 'sb_publishable'
+                            ? 'text-rose-600 dark:text-rose-400'
+                            : 'text-slate-800 dark:text-slate-200'
+                        }`}
+                      >
+                        {diagData.config?.serviceRoleKeyFormat}
+                        {diagData.config?.serviceRoleKeyFormat === 'jwt_anon' && ' (WRONG: Anon Key!)'}
+                        {diagData.config?.serviceRoleKeyFormat === 'sb_publishable' && ' (WRONG: Publishable Key!)'}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-500 font-mono">
+                      Prefix: {diagData.config?.serviceRoleKeyPrefix || 'none'} (len: {diagData.config?.serviceRoleKeyLength || 0})
+                    </div>
+                  </div>
+                </div>
+
+                {/* Auth Admin Ping & Latency */}
+                <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/60 space-y-1.5">
+                  <div className="font-bold text-slate-700 dark:text-slate-200 flex items-center justify-between">
+                    <span>Supabase Auth Admin API (listUsers sample)</span>
+                    {diagData.supabaseAdminAuthPing?.ok ? (
+                      <span className="text-emerald-600 dark:text-emerald-400 font-bold">
+                        ✓ Operational ({diagData.supabaseAdminAuthPing.latencyMs}ms)
+                      </span>
+                    ) : (
+                      <span className="text-rose-600 dark:text-rose-400 font-bold">
+                        ✗ Failed ({diagData.supabaseAdminAuthPing?.status || 500})
+                      </span>
+                    )}
+                  </div>
+                  {diagData.supabaseAdminAuthPing?.error && (
+                    <div className="text-rose-600 dark:text-rose-400 font-mono text-[11px] bg-rose-50 dark:bg-rose-950/40 p-2 rounded-lg">
+                      {diagData.supabaseAdminAuthPing.error}
+                    </div>
+                  )}
+                </div>
+
+                {/* Database Tables Ping */}
+                <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/60 space-y-2">
+                  <div className="font-bold text-slate-700 dark:text-slate-200">
+                    Database Tables Connectivity ({diagData.databaseTablesPing?.latencyMs || 0}ms)
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {diagData.databaseTablesPing?.tables &&
+                      Object.entries(diagData.databaseTablesPing.tables).map(
+                        ([tableName, info]: [string, any]) => (
+                          <div
+                            key={tableName}
+                            className={`p-2 rounded-xl border text-[11px] ${
+                              info.exists
+                                ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-300'
+                                : 'bg-rose-50/70 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800/60 text-rose-800 dark:text-rose-300'
+                            }`}
+                          >
+                            <div className="font-mono font-bold truncate">{tableName}</div>
+                            <div className="text-[10px] opacity-80">
+                              {info.exists ? `${info.count ?? 0} rows` : 'Missing'}
+                            </div>
+                          </div>
+                        )
+                      )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={handleRunDiagnostics}
+                disabled={diagLoading}
+                className="px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-white text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-700/80 transition cursor-pointer flex items-center gap-1.5"
+              >
+                <Activity className="w-3.5 h-3.5 text-blue-500" />
+                <span>Re-run Diagnostics</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsDiagOpen(false)}
+                className="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100 text-xs font-bold transition cursor-pointer"
+              >
+                Close
               </button>
             </div>
           </div>

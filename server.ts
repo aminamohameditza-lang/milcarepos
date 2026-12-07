@@ -110,6 +110,7 @@ Respond in ${language === 'sw' ? 'Swahili (Kiswahili)' : 'English'}. Be concise,
     };
 
   app.all('/api/staff/create', mountVercelHandler(() => import('./api/staff/create.ts')));
+  app.all('/api/staff/debug', mountVercelHandler(() => import('./api/staff/debug.ts')));
   app.all('/api/staff/update', mountVercelHandler(() => import('./api/staff/update.ts')));
   app.all('/api/staff/deactivate', mountVercelHandler(() => import('./api/staff/deactivate.ts')));
   app.all('/api/staff/reset-password', mountVercelHandler(() => import('./api/staff/reset-password.ts')));

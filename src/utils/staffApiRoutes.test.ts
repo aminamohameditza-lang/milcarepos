@@ -128,3 +128,65 @@ test('staff handlers fail closed with 503 when service role key is missing and 4
     else process.env.SUPABASE_SERVICE_KEY = prevAltKey;
   }
 });
+
+test('inspectKeyType accurately classifies keys and detects quotes/whitespace', async () => {
+  const { inspectKeyType } = await import('../../api/_lib/supabaseAdmin.ts');
+
+  assert.equal(inspectKeyType('').format, 'none');
+  assert.equal(inspectKeyType(undefined).format, 'none');
+
+  const sbSec = inspectKeyType('sb_secret_abcdef123456');
+  assert.equal(sbSec.format, 'sb_secret');
+  assert.equal(sbSec.hadQuotesOrWhitespace, false);
+
+  const sbSecQuoted = inspectKeyType('"sb_secret_abcdef123456"');
+  assert.equal(sbSecQuoted.format, 'sb_secret');
+  assert.equal(sbSecQuoted.hadQuotesOrWhitespace, true);
+
+  const sbPub = inspectKeyType('sb_publishable_xyz789');
+  assert.equal(sbPub.format, 'sb_publishable');
+
+  // Test synthetic JWTs with role: "anon" vs role: "service_role"
+  const makeJwt = (role: string) => {
+    const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+    const payload = Buffer.from(JSON.stringify({ role, iss: 'supabase' })).toString('base64url');
+    return `${header}.${payload}.signature`;
+  };
+
+  const anonJwt = inspectKeyType(makeJwt('anon'));
+  assert.equal(anonJwt.format, 'jwt_anon');
+
+  const servJwt = inspectKeyType(makeJwt('service_role'));
+  assert.equal(servJwt.format, 'jwt_service_role');
+});
+
+test('debug handler /api/staff/debug returns safe diagnostic output without leaking secrets', async () => {
+  const debugHandler = (await import('../../api/staff/debug.ts')).default;
+
+  // 1. OPTIONS preflight
+  const optRes = createMockResponse();
+  await debugHandler({ method: 'OPTIONS', headers: {} } as never, optRes as never);
+  assert.equal(optRes.getStatus(), 204);
+
+  // 2. Disallowed method
+  const delRes = createMockResponse();
+  await debugHandler({ method: 'DELETE', headers: {} } as never, delRes as never);
+  assert.equal(delRes.getStatus(), 405);
+
+  // 3. GET execution
+  const getRes = createMockResponse();
+  await debugHandler({ method: 'GET', headers: {} } as never, getRes as never);
+  const body = getRes.getBody() as any;
+
+  assert.equal(typeof body, 'object');
+  assert.equal(body.service, 'milecarepos');
+  assert.equal(typeof body.config, 'object');
+  assert.equal(typeof body.verdict, 'object');
+  assert.ok(Array.isArray(body.verdict.actionableSteps));
+
+  // Verify NO secret is exposed
+  const serialized = JSON.stringify(body);
+  assert.equal(serialized.includes('dummy-service-role-key'), false);
+  assert.equal(serialized.includes('sb_secret_'), false);
+});
+

@@ -6,21 +6,102 @@ import {
   verifyCallerSuperAdminFromRecords,
 } from '../../src/utils/staffAuthBackend.ts';
 
-export function getServerSupabaseConfig():
-  | { ok: true; supabaseUrl: string; serviceRoleKey: string }
-  | { ok: false; error: string } {
-  const supabaseUrl = (
-    process.env.SUPABASE_URL ||
-    process.env.VITE_SUPABASE_URL ||
-    ''
-  ).trim();
-  const serviceRoleKey = (
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.SUPABASE_SERVICE_KEY ||
-    ''
-  ).trim();
+export interface ServerSupabaseConfig {
+  supabaseUrl: string;
+  serviceRoleKey: string;
+  urlSource: string;
+  keySource: string;
+  keyType: 'sb_secret' | 'jwt_service_role' | 'jwt_anon' | 'sb_publishable' | 'unknown' | 'none';
+  hadQuotesOrWhitespace: boolean;
+}
 
-  if (!supabaseUrl) {
+export function inspectKeyType(key: string | undefined | null): {
+  format: 'sb_secret' | 'jwt_service_role' | 'jwt_anon' | 'sb_publishable' | 'unknown' | 'none';
+  length: number;
+  prefix: string;
+  hadQuotesOrWhitespace: boolean;
+} {
+  if (!key) {
+    return { format: 'none', length: 0, prefix: '', hadQuotesOrWhitespace: false };
+  }
+
+  const raw = String(key);
+  const trimmed = raw.trim();
+  const hadQuotesOrWhitespace = raw !== trimmed || /^["'].*["']$/.test(raw);
+  const clean = trimmed.replace(/^["']|["']$/g, '').trim();
+
+  let prefix = clean.slice(0, 7);
+  if (clean.length > 7) prefix += '...';
+
+  if (!clean) {
+    return { format: 'none', length: 0, prefix: '', hadQuotesOrWhitespace };
+  }
+
+  if (clean.startsWith('sb_secret_')) {
+    return { format: 'sb_secret', length: clean.length, prefix, hadQuotesOrWhitespace };
+  }
+
+  if (clean.startsWith('sb_publishable_')) {
+    return { format: 'sb_publishable', length: clean.length, prefix, hadQuotesOrWhitespace };
+  }
+
+  if (clean.startsWith('eyJ')) {
+    try {
+      const parts = clean.split('.');
+      if (parts.length >= 2) {
+        const payloadStr = Buffer.from(parts[1], 'base64').toString('utf8');
+        const payload = JSON.parse(payloadStr);
+        if (payload.role === 'anon') {
+          return { format: 'jwt_anon', length: clean.length, prefix, hadQuotesOrWhitespace };
+        }
+        if (payload.role === 'service_role') {
+          return { format: 'jwt_service_role', length: clean.length, prefix, hadQuotesOrWhitespace };
+        }
+      }
+    } catch {
+      // Ignore JWT parse error
+    }
+  }
+
+  return { format: 'unknown', length: clean.length, prefix, hadQuotesOrWhitespace };
+}
+
+export function getServerSupabaseConfig():
+  | ({ ok: true } & ServerSupabaseConfig)
+  | { ok: false; error: string } {
+  let urlSource = '';
+  let rawUrl = '';
+  if (process.env.SUPABASE_URL) {
+    rawUrl = process.env.SUPABASE_URL;
+    urlSource = 'SUPABASE_URL';
+  } else if (process.env.VITE_SUPABASE_URL) {
+    rawUrl = process.env.VITE_SUPABASE_URL;
+    urlSource = 'VITE_SUPABASE_URL';
+  } else if (process.env.NEXT_PUBLIC_SUPABASE_URL) {
+    rawUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    urlSource = 'NEXT_PUBLIC_SUPABASE_URL';
+  }
+
+  let keySource = '';
+  let rawKey = '';
+  if (process.env.SUPABASE_SERVICE_ROLE_KEY) {
+    rawKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    keySource = 'SUPABASE_SERVICE_ROLE_KEY';
+  } else if (process.env.SUPABASE_SECRET_KEY) {
+    rawKey = process.env.SUPABASE_SECRET_KEY;
+    keySource = 'SUPABASE_SECRET_KEY';
+  } else if (process.env.SUPABASE_SERVICE_KEY) {
+    rawKey = process.env.SUPABASE_SERVICE_KEY;
+    keySource = 'SUPABASE_SERVICE_KEY';
+  } else if (process.env.SERVICE_ROLE_KEY) {
+    rawKey = process.env.SERVICE_ROLE_KEY;
+    keySource = 'SERVICE_ROLE_KEY';
+  }
+
+  const cleanUrl = rawUrl.replace(/^["'\s]+|["'\s]+$/g, '').trim().replace(/\/+$/, '');
+  const cleanKey = rawKey.replace(/^["'\s]+|["'\s]+$/g, '').trim();
+
+  if (!cleanUrl) {
     return {
       ok: false,
       error:
@@ -28,7 +109,7 @@ export function getServerSupabaseConfig():
     };
   }
 
-  if (!serviceRoleKey) {
+  if (!cleanKey) {
     return {
       ok: false,
       error:
@@ -36,7 +117,17 @@ export function getServerSupabaseConfig():
     };
   }
 
-  return { ok: true, supabaseUrl, serviceRoleKey };
+  const meta = inspectKeyType(rawKey);
+
+  return {
+    ok: true,
+    supabaseUrl: cleanUrl,
+    serviceRoleKey: cleanKey,
+    urlSource,
+    keySource,
+    keyType: meta.format,
+    hadQuotesOrWhitespace: meta.hadQuotesOrWhitespace,
+  };
 }
 
 export function createSupabaseAdminClient():
@@ -159,9 +250,58 @@ export async function authenticateSuperAdminCaller(
     };
   }
 
+  let verifiedBusinessId = authCheck.businessId;
+
+  // Guarantee verifiedBusinessId is a valid UUID present in public.businesses table
+  if (isValidUuid(verifiedBusinessId)) {
+    const { data: bRow } = await supabaseAdmin
+      .from('businesses')
+      .select('id')
+      .eq('id', verifiedBusinessId)
+      .maybeSingle();
+
+    if (!bRow) {
+      await supabaseAdmin.from('businesses').upsert(
+        {
+          id: verifiedBusinessId,
+          business_name: 'My Business',
+          owner_id: callerUser.id,
+        },
+        { onConflict: 'id' }
+      );
+    }
+  } else {
+    // verifiedBusinessId is not a UUID (e.g. 't-1' or text slug)
+    const { data: ownedB } = await supabaseAdmin
+      .from('businesses')
+      .select('id')
+      .eq('owner_id', callerUser.id)
+      .limit(1)
+      .maybeSingle();
+
+    if (ownedB?.id && isValidUuid(String(ownedB.id))) {
+      verifiedBusinessId = String(ownedB.id);
+    } else {
+      const newUuid = crypto.randomUUID();
+      await supabaseAdmin.from('businesses').insert({
+        id: newUuid,
+        business_name: 'My Business',
+        owner_id: callerUser.id,
+      });
+      verifiedBusinessId = newUuid;
+    }
+
+    if (callerProfile) {
+      await supabaseAdmin
+        .from('profiles')
+        .update({ business_id: verifiedBusinessId })
+        .eq('id', callerUser.id);
+    }
+  }
+
   return {
     ok: true,
-    businessId: authCheck.businessId,
+    businessId: verifiedBusinessId,
     callerUserId: callerUser.id,
     callerEmail: (callerUser.email || '').toLowerCase(),
   };
@@ -171,57 +311,67 @@ export async function resolveOrCreateRoleId(
   supabaseAdmin: SupabaseClient,
   canonicalRole: CanonicalRole,
   businessId: string
-): Promise<string> {
+): Promise<string | null> {
   const findExisting = async (): Promise<string | null> => {
-    const { data: existingRoles } = await supabaseAdmin
-      .from('roles')
-      .select('id, role_name, business_id')
-      .ilike('role_name', canonicalRole);
+    try {
+      const { data: existingRoles } = await supabaseAdmin
+        .from('roles')
+        .select('id, role_name, business_id')
+        .ilike('role_name', canonicalRole);
 
-    if (existingRoles && existingRoles.length > 0) {
-      const businessSpecific = existingRoles.find(
-        (r) => r.business_id && String(r.business_id) === String(businessId)
-      );
-      if (businessSpecific?.id) return String(businessSpecific.id);
+      if (existingRoles && existingRoles.length > 0) {
+        const businessSpecific = existingRoles.find(
+          (r) => r.business_id && String(r.business_id) === String(businessId)
+        );
+        if (businessSpecific?.id && isValidUuid(String(businessSpecific.id))) {
+          return String(businessSpecific.id);
+        }
 
-      const globalRole = existingRoles.find((r) => !r.business_id);
-      if (globalRole?.id) return String(globalRole.id);
-      return String(existingRoles[0].id);
+        const globalRole = existingRoles.find((r) => !r.business_id);
+        if (globalRole?.id && isValidUuid(String(globalRole.id))) {
+          return String(globalRole.id);
+        }
+
+        const firstValid = existingRoles.find((r) => isValidUuid(String(r.id)));
+        if (firstValid?.id) {
+          return String(firstValid.id);
+        }
+      }
+    } catch {
+      // non-fatal
     }
     return null;
   };
 
-  // 1. Look up role for this business or global seeded role
-  const existingId = await findExisting();
-  if (existingId) return existingId;
+  try {
+    // 1. Look up role for this business or global seeded role
+    const existingId = await findExisting();
+    if (existingId) return existingId;
 
-  // 2. Insert canonical global role if not seeded yet
-  const { data: inserted, error: insertErr } = await supabaseAdmin
-    .from('roles')
-    .insert({
-      role_name: canonicalRole,
-      description: formatDisplayRole(canonicalRole),
-      business_id: null,
-    })
-    .select('id')
-    .single();
+    // 2. Insert canonical global role if not seeded yet
+    const { data: inserted, error: insertErr } = await supabaseAdmin
+      .from('roles')
+      .insert({
+        role_name: canonicalRole,
+        description: formatDisplayRole(canonicalRole),
+        business_id: isValidUuid(businessId) ? businessId : null,
+      })
+      .select('id')
+      .single();
 
-  if (!insertErr && inserted?.id) {
-    return String(inserted.id);
+    if (!insertErr && inserted?.id && isValidUuid(String(inserted.id))) {
+      return String(inserted.id);
+    }
+
+    // 3. Handle concurrent insert race condition by re-querying
+    const retriedId = await findExisting();
+    if (retriedId) return retriedId;
+
+    return null;
+  } catch (err) {
+    console.warn('[resolveOrCreateRoleId] Non-fatal fallback for role_id:', err);
+    return null;
   }
-
-  // 3. Handle concurrent insert race condition by re-querying
-  const retriedId = await findExisting();
-  if (retriedId) return retriedId;
-
-  // Fallback for legacy TEXT schema if roles table does not exist
-  if (insertErr && (insertErr.code === '42P01' || insertErr.code === 'PGRST205')) {
-    return canonicalRole;
-  }
-
-  throw new Error(
-    `Unable to resolve role_id for '${canonicalRole}': ${insertErr?.message || 'Unknown error'}`
-  );
 }
 
 export async function syncUserPermissions(
@@ -293,12 +443,12 @@ export async function syncUserPermissions(
       resolvedPermissionIds.map((permissionId) => ({
         user_id: targetUserId,
         permission_id: permissionId,
-        granted_by: grantedByUserId,
+        granted_by: isValidUuid(grantedByUserId) ? grantedByUserId : null,
       }))
     );
 
-    if (insertPermsErr) {
-      throw new Error(`Failed to assign user permissions: ${insertPermsErr.message}`);
+    if (insertPermsErr && insertPermsErr.code !== '42P01' && insertPermsErr.code !== 'PGRST205') {
+      console.warn('[syncUserPermissions] Warning: unable to assign user_permissions:', insertPermsErr.message);
     }
   }
 }

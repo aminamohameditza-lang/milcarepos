@@ -1,4 +1,4 @@
-import { getDefaultDutiesForRole } from './staffDuties';
+import { getDefaultDutiesForRole } from './staffDuties.ts';
 
 export type CanonicalRole =
   | 'super_admin'

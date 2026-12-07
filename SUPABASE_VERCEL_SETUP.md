@@ -44,3 +44,16 @@ This project is pre-wired for real production use with **Supabase** (PostgreSQL 
   - `POST /api/staff/update` — updates role, profile metadata, status, and `user_permissions` (with cross-business isolation checks).
   - `POST /api/staff/deactivate` — sets `profiles.account_status` and bans/unbans the user in `auth.users`.
   - `POST /api/staff/reset-password` — updates staff login password directly in `auth.users`.
+  - `POST /api/staff/delete` — permanently deletes staff account from `auth.users`, `profiles`, and `user_permissions`.
+
+## 5. Diagnostic Ping Route (`GET /api/staff/debug`)
+To test Supabase connectivity, service role key validity, and database table presence without leaking secrets, hit:
+```bash
+curl -i https://your-app.vercel.app/api/staff/debug
+```
+or click **"Supabase Diagnostics"** directly in the Staff Management header. It verifies:
+- `SUPABASE_URL` syntax and host reachability.
+- `SUPABASE_SERVICE_ROLE_KEY` format (flags if an anon/publishable key was mistakenly supplied instead of the service role secret).
+- Live diagnostic ping to `supabase.auth.admin.listUsers()`.
+- Database table existence check (`businesses`, `profiles`, `roles`, `permissions`, `user_permissions`, `tenants`, `employees`).
+- Returns safe, sanitized diagnostics with step-by-step remediation guidance.
