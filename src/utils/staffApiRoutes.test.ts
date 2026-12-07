@@ -1,0 +1,130 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import createStaffHandler from '../../api/staff/create.ts';
+import updateStaffHandler from '../../api/staff/update.ts';
+import deactivateStaffHandler from '../../api/staff/deactivate.ts';
+import resetPasswordHandler from '../../api/staff/reset-password.ts';
+import deleteStaffHandler from '../../api/staff/delete.ts';
+import { extractBearerToken, isValidUuid } from '../../api/_lib/supabaseAdmin.ts';
+import { validateDeleteStaffPayload } from './staffAuthBackend.ts';
+
+function createMockResponse() {
+  const headers: Record<string, string> = {};
+  let statusCode = 200;
+  let body: unknown = undefined;
+  let ended = false;
+
+  const res = {
+    setHeader(name: string, value: string) {
+      headers[name.toLowerCase()] = value;
+      return res;
+    },
+    status(code: number) {
+      statusCode = code;
+      return res;
+    },
+    json(payload: unknown) {
+      body = payload;
+      ended = true;
+      return res;
+    },
+    end() {
+      ended = true;
+      return res;
+    },
+    getStatus: () => statusCode,
+    getBody: () => body,
+    getHeaders: () => headers,
+    isEnded: () => ended,
+  };
+
+  return res;
+}
+
+test('isValidUuid, extractBearerToken, and validateDeleteStaffPayload handle valid and invalid inputs accurately', () => {
+  assert.equal(isValidUuid('550e8400-e29b-41d4-a716-446655440000'), true);
+  assert.equal(isValidUuid('u-1'), false);
+  assert.equal(isValidUuid(''), false);
+  assert.equal(isValidUuid(null), false);
+
+  assert.equal(extractBearerToken({ authorization: 'Bearer abc.def.ghi' }), 'abc.def.ghi');
+  assert.equal(extractBearerToken({ Authorization: 'bearer my-jwt-token' }), 'my-jwt-token');
+  assert.equal(extractBearerToken({ authorization: 'Basic xyz' }), null);
+  assert.equal(extractBearerToken({}), null);
+
+  assert.equal(validateDeleteStaffPayload({}).valid, false);
+  const delOk = validateDeleteStaffPayload({ userId: '550e8400-e29b-41d4-a716-446655440000' });
+  assert.equal(delOk.valid, true);
+});
+
+test('all five Vercel staff handlers handle OPTIONS preflight and enforce allowed HTTP methods', async () => {
+  const handlers = [
+    { name: 'create', fn: createStaffHandler, disallowed: 'GET' },
+    { name: 'update', fn: updateStaffHandler, disallowed: 'GET' },
+    { name: 'deactivate', fn: deactivateStaffHandler, disallowed: 'DELETE' },
+    { name: 'reset-password', fn: resetPasswordHandler, disallowed: 'PUT' },
+    { name: 'delete', fn: deleteStaffHandler, disallowed: 'GET' },
+  ];
+
+  for (const h of handlers) {
+    const optRes = createMockResponse();
+    await h.fn({ method: 'OPTIONS', headers: {} } as never, optRes as never);
+    assert.equal(optRes.getStatus(), 204, `${h.name} OPTIONS should return 204`);
+
+    const badRes = createMockResponse();
+    await h.fn({ method: h.disallowed, headers: {} } as never, badRes as never);
+    assert.equal(badRes.getStatus(), 405, `${h.name} ${h.disallowed} should return 405`);
+    assert.equal((badRes.getBody() as { ok: boolean }).ok, false);
+    assert.equal(badRes.getHeaders()['access-control-allow-origin'], undefined);
+  }
+});
+
+test('staff handlers fail closed with 503 when service role key is missing and 401 when Bearer token is missing', async () => {
+  const prevUrl = process.env.SUPABASE_URL;
+  const prevViteUrl = process.env.VITE_SUPABASE_URL;
+  const prevKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const prevAltKey = process.env.SUPABASE_SERVICE_KEY;
+
+  try {
+    // 1. Missing service role key -> 503
+    process.env.SUPABASE_URL = 'https://example.supabase.co';
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    delete process.env.SUPABASE_SERVICE_KEY;
+
+    const noKeyRes = createMockResponse();
+    await createStaffHandler(
+      { method: 'POST', headers: { authorization: 'Bearer fake-token' }, body: {} } as never,
+      noKeyRes as never
+    );
+    assert.equal(noKeyRes.getStatus(), 503);
+    assert.equal((noKeyRes.getBody() as { ok: boolean }).ok, false);
+
+    // 2. Configured env, missing Bearer token -> 401 across all 5 routes
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'dummy-service-role-key-for-unit-test';
+
+    for (const fn of [
+      createStaffHandler,
+      updateStaffHandler,
+      deactivateStaffHandler,
+      resetPasswordHandler,
+      deleteStaffHandler,
+    ]) {
+      const noAuthRes = createMockResponse();
+      await fn({ method: 'POST', headers: {}, body: {} } as never, noAuthRes as never);
+      assert.equal(noAuthRes.getStatus(), 401);
+      assert.equal((noAuthRes.getBody() as { ok: boolean }).ok, false);
+    }
+  } finally {
+    if (prevUrl === undefined) delete process.env.SUPABASE_URL;
+    else process.env.SUPABASE_URL = prevUrl;
+
+    if (prevViteUrl === undefined) delete process.env.VITE_SUPABASE_URL;
+    else process.env.VITE_SUPABASE_URL = prevViteUrl;
+
+    if (prevKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    else process.env.SUPABASE_SERVICE_ROLE_KEY = prevKey;
+
+    if (prevAltKey === undefined) delete process.env.SUPABASE_SERVICE_KEY;
+    else process.env.SUPABASE_SERVICE_KEY = prevAltKey;
+  }
+});

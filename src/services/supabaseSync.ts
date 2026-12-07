@@ -251,6 +251,19 @@ export async function syncEmployeeToSupabase(employee: Employee): Promise<boolea
   }
 }
 
+export async function deleteEmployeeInSupabase(employeeId: string): Promise<boolean> {
+  const client = getSupabaseClient();
+  if (!client) return false;
+  try {
+    const userId = await getAuthenticatedUserId();
+    if (!userId) return false;
+    const { error } = await client.from('employees').delete().eq('id', employeeId);
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
 export async function syncExpenseToSupabase(expense: Expense): Promise<boolean> {
   const client = getSupabaseClient();
   if (!client) return false;

@@ -16,6 +16,7 @@ import {
 } from '../../utils/staffDuties';
 import {
   UserCheck,
+  UserX,
   Plus,
   Mail,
   Lock,
@@ -26,7 +27,10 @@ import {
   Check,
   X,
   CheckCircle2,
+  AlertCircle,
+  Loader2,
   Sparkles,
+  Trash2,
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 
@@ -35,11 +39,13 @@ interface StaffManagementModuleProps {
   branches: Branch[];
   employees: Employee[];
   language: Language;
+  currentUserId?: string;
   currentUserName?: string;
   currentUserRole?: string;
   currentUserAccountType?: 'super_admin' | 'business_owner' | 'staff';
   accentHex?: string;
   onSaveEmployee: (employee: Employee) => void;
+  onDeleteEmployee?: (employeeId: string) => void;
 }
 
 const DUTY_CATEGORIES: DutyCategory[] = [
@@ -54,15 +60,21 @@ export function StaffManagementModule({
   tenant,
   branches,
   employees,
+  currentUserId,
   currentUserName = 'Platform Super Admin',
   currentUserRole = 'Super Administrator',
   currentUserAccountType = 'super_admin',
   accentHex = '#095B3B',
   onSaveEmployee,
+  onDeleteEmployee,
 }: StaffManagementModuleProps) {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingStaff, setEditingStaff] = useState<Employee | null>(null);
   const [dutiesModalStaff, setDutiesModalStaff] = useState<Employee | null>(null);
+  const [resetPasswordStaff, setResetPasswordStaff] = useState<Employee | null>(null);
+  const [deleteConfirmStaff, setDeleteConfirmStaff] = useState<Employee | null>(null);
+  const [resetNewPassword, setResetNewPassword] = useState('');
+  const [resetConfirmPassword, setResetConfirmPassword] = useState('');
 
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -78,6 +90,10 @@ export function StaffManagementModule({
   const [customDuties, setCustomDuties] = useState<string[]>([]);
   const [newCustomDutyInput, setNewCustomDutyInput] = useState('');
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [errorNotice, setErrorNotice] = useState<string | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
 
   const currencySymbol =
     tenant.currency === 'TZS' ? 'TSh ' : tenant.currency === 'KES' ? 'KES ' : '$';
@@ -92,12 +108,34 @@ export function StaffManagementModule({
     currentUserRole.toLowerCase().includes('manager');
 
   const notify = (msg: string) => {
+    setErrorNotice(null);
     setStatusNotice(msg);
-    setTimeout(() => setStatusNotice(null), 3500);
+    setTimeout(() => setStatusNotice(null), 4500);
   };
+
+  const notifyError = (msg: string) => {
+    setStatusNotice(null);
+    setErrorNotice(msg);
+    setTimeout(() => setErrorNotice(null), 6000);
+  };
+
+  const getAccessToken = async (): Promise<string> => {
+    const client = getSupabaseClient();
+    if (!client) return '';
+    try {
+      const { data: sessionData } = await client.auth.getSession();
+      return sessionData?.session?.access_token || '';
+    } catch {
+      return '';
+    }
+  };
+
+  const isUuid = (val: string) =>
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
 
   const openAddModal = () => {
     setEditingStaff(null);
+    setModalError(null);
     setName('');
     setEmail('');
     setPhone('');
@@ -105,7 +143,7 @@ export function StaffManagementModule({
     setBranchId(branches[0]?.id || 'b-1');
     setSalary(500000);
     setStatus('active');
-    setPassword('SecurePass123!');
+    setPassword('');
     setSelectedDuties(getDefaultDutiesForRole('Cashier'));
     setCustomDuties([]);
     setNewCustomDutyInput('');
@@ -114,6 +152,7 @@ export function StaffManagementModule({
 
   const openEditModal = (emp: Employee) => {
     setEditingStaff(emp);
+    setModalError(null);
     setName(emp.name);
     setEmail(emp.email);
     setPhone(emp.phone);
@@ -129,10 +168,18 @@ export function StaffManagementModule({
   };
 
   const openDutiesModal = (emp: Employee) => {
+    setModalError(null);
     setDutiesModalStaff(emp);
     setSelectedDuties(resolveEmployeeDuties(emp));
     setCustomDuties(emp.customDuties || []);
     setNewCustomDutyInput('');
+  };
+
+  const openResetPasswordModal = (emp: Employee) => {
+    setModalError(null);
+    setResetPasswordStaff(emp);
+    setResetNewPassword('');
+    setResetConfirmPassword('');
   };
 
   const handleRoleChangeInModal = (nextRole: string) => {
@@ -150,15 +197,25 @@ export function StaffManagementModule({
 
   const handleSubmitStaff = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !email.trim()) return;
+    if (isSubmitting) return;
+    setModalError(null);
 
-    let empId = editingStaff ? editingStaff.id : `emp-${Date.now()}`;
+    const cleanName = name.trim();
+    const cleanEmail = email.trim().toLowerCase();
+    if (cleanName.length < 2 || !cleanEmail) {
+      setModalError('Staff full name and valid email address are required.');
+      return;
+    }
+
+    const resolvedDuties =
+      selectedDuties.length > 0 ? selectedDuties : getDefaultDutiesForRole(position);
+
     const emp: Employee = {
-      id: empId,
+      id: editingStaff ? editingStaff.id : '',
       tenantId: tenant.id,
       branchId,
-      name: name.trim(),
-      email: email.trim(),
+      name: cleanName,
+      email: cleanEmail,
       phone: phone.trim() || '+255 700 111 222',
       position,
       salary: Number(salary),
@@ -166,133 +223,337 @@ export function StaffManagementModule({
       joinedDate: editingStaff
         ? editingStaff.joinedDate
         : new Date().toISOString().split('T')[0],
-      duties: selectedDuties.length > 0 ? selectedDuties : getDefaultDutiesForRole(position),
+      duties: resolvedDuties,
       customDuties,
       assignedBy: currentUserName,
       dutiesUpdatedAt: new Date().toISOString(),
     };
 
-    if (!editingStaff) {
-      let created = false;
-      const client = getSupabaseClient();
-      let accessToken = '';
+    setIsSubmitting(true);
+    try {
+      const accessToken = await getAccessToken();
+      if (!accessToken) {
+        setModalError(
+          'Your Super Administrator session token could not be verified. Please sign in again before managing staff accounts.'
+        );
+        return;
+      }
 
-      if (client) {
-        try {
-          const { data: sessionData } = await client.auth.getSession();
-          accessToken = sessionData?.session?.access_token || '';
-        } catch {
-          // ignore
+      if (!editingStaff) {
+        if (!password || password.length < 6) {
+          setModalError('Staff password must be at least 6 characters.');
+          return;
+        }
+
+        const res = await fetch('/api/staff/create', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${accessToken}`,
+          },
+          body: JSON.stringify({
+            branchId,
+            fullName: emp.name,
+            email: emp.email,
+            password,
+            phone: emp.phone,
+            role: emp.position,
+            salary: emp.salary,
+            accountStatus: emp.status,
+            permissions: emp.duties,
+            customDuties: emp.customDuties,
+            assignedBy: currentUserName,
+          }),
+        });
+
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          userId?: string;
+          role?: string;
+          user?: { id?: string };
+          error?: string;
+        };
+
+        const createdUserId = data.userId || data.user?.id;
+        if (!res.ok || !data.ok || !createdUserId) {
+          setModalError(
+            data.error ||
+              `Failed to create Supabase Auth account (HTTP ${res.status}). Staff profile was NOT created.`
+          );
+          return;
+        }
+
+        emp.id = createdUserId;
+        if (data.role) {
+          emp.position = data.role;
+        }
+      } else if (isUuid(editingStaff.id)) {
+        const res = await fetch('/api/staff/update', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${accessToken}`,
+          },
+          body: JSON.stringify({
+            userId: editingStaff.id,
+            fullName: emp.name,
+            phone: emp.phone,
+            role: emp.position,
+            branchId,
+            salary: emp.salary,
+            accountStatus: emp.status,
+            permissions: emp.duties,
+            customDuties: emp.customDuties,
+            assignedBy: currentUserName,
+          }),
+        });
+
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          role?: string;
+          error?: string;
+        };
+
+        if (!res.ok || !data.ok) {
+          setModalError(data.error || `Failed to update staff account (HTTP ${res.status}).`);
+          return;
+        }
+        if (data.role) {
+          emp.position = data.role;
         }
       }
 
-      // 1. Try invoking the secure Supabase Edge Function directly
-      if (client) {
-        try {
-          const { data: edgeData, error: edgeError } = await client.functions.invoke('create-staff-user', {
-            body: {
-              fullName: emp.name,
-              name: emp.name,
-              email: emp.email,
-              password,
-              phone: emp.phone,
-              role: emp.position,
-              position: emp.position,
-              businessId: tenant.id,
-              tenantId: tenant.id,
-              branchId,
-              duties: emp.duties,
-              customDuties: emp.customDuties,
-              accountStatus: emp.status,
-              status: emp.status,
-              salary: emp.salary,
-              assignedBy: currentUserName,
-            },
-          });
-
-          if (edgeData?.ok && (edgeData?.userId || edgeData?.user?.id)) {
-            emp.id = edgeData.userId || edgeData.user.id;
-            created = true;
-          } else if (edgeError && !edgeError.message.includes('Failed to send a request') && !edgeError.message.includes('404')) {
-            notify(`Edge Function Notice: ${edgeError.message}`);
-          }
-        } catch (edgeErr) {
-          console.warn('Edge Function invocation notice:', edgeErr);
-        }
-      }
-
-      // 2. Fallback to /api/admin/create-staff with caller JWT verification
-      if (!created) {
-        try {
-          const res = await fetch('/api/admin/create-staff', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
-            },
-            body: JSON.stringify({
-              businessId: tenant.id,
-              tenantId: tenant.id,
-              branchId,
-              fullName: emp.name,
-              name: emp.name,
-              email: emp.email,
-              password,
-              phone: emp.phone,
-              position: emp.position,
-              role: emp.position,
-              salary: emp.salary,
-              status: emp.status,
-              accountStatus: emp.status,
-              duties: emp.duties,
-              customDuties: emp.customDuties,
-              assignedBy: currentUserName,
-            }),
-          });
-          const data = await res.json();
-          if (data.ok && (data.userId || data.user?.id)) {
-            emp.id = data.userId || data.user.id;
-            created = true;
-          } else if (data.error) {
-            notify(`Warning: ${data.error}`);
-          }
-        } catch (err) {
-          console.error('Failed to create Supabase Auth user via API:', err);
-        }
-      }
+      onSaveEmployee(emp);
+      confetti({ particleCount: 90, spread: 70, origin: { y: 0.6 } });
+      setIsModalOpen(false);
+      notify(
+        editingStaff
+          ? `Updated account and ${emp.duties?.length || 0} assigned duties for ${emp.name}.`
+          : `Created ${emp.name} (${emp.position}) in Supabase Auth (UUID: ${emp.id.slice(0, 8)}...) with ${emp.duties?.length || 0} duties.`
+      );
+    } catch (err) {
+      setModalError(
+        err instanceof Error
+          ? err.message
+          : 'Network error communicating with staff management API.'
+      );
+    } finally {
+      setIsSubmitting(false);
     }
-
-    onSaveEmployee(emp);
-    confetti({ particleCount: 90, spread: 70, origin: { y: 0.6 } });
-    setIsModalOpen(false);
-    notify(
-      editingStaff
-        ? `Updated account and ${emp.duties?.length || 0} assigned duties for ${emp.name}.`
-        : `Created ${emp.name} (${emp.position}) as real Supabase Auth user with ${emp.duties?.length || 0} duties.`
-    );
   };
 
-  const handleSaveDutiesOnly = (e: React.FormEvent) => {
+  const handleSaveDutiesOnly = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!dutiesModalStaff) return;
+    if (!dutiesModalStaff || isSubmitting) return;
+    setModalError(null);
+
+    const nextDuties =
+      selectedDuties.length > 0
+        ? selectedDuties
+        : getDefaultDutiesForRole(dutiesModalStaff.position);
 
     const updated: Employee = {
       ...dutiesModalStaff,
-      duties:
-        selectedDuties.length > 0
-          ? selectedDuties
-          : getDefaultDutiesForRole(dutiesModalStaff.position),
+      duties: nextDuties,
       customDuties,
       assignedBy: currentUserName,
       dutiesUpdatedAt: new Date().toISOString(),
     };
 
-    onSaveEmployee(updated);
-    confetti({ particleCount: 75, spread: 60, origin: { y: 0.6 } });
-    setDutiesModalStaff(null);
-    notify(
-      `Saved ${updated.duties?.length || 0} module duties and ${customDuties.length} custom duties for ${updated.name}.`
-    );
+    setIsSubmitting(true);
+    try {
+      if (isUuid(dutiesModalStaff.id)) {
+        const accessToken = await getAccessToken();
+        if (!accessToken) {
+          setModalError('Session token missing. Please sign in again.');
+          return;
+        }
+        const res = await fetch('/api/staff/update', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${accessToken}`,
+          },
+          body: JSON.stringify({
+            userId: dutiesModalStaff.id,
+            permissions: nextDuties,
+            customDuties,
+            assignedBy: currentUserName,
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+        if (!res.ok || !data.ok) {
+          setModalError(data.error || `Failed to save permissions (HTTP ${res.status}).`);
+          return;
+        }
+      }
+
+      onSaveEmployee(updated);
+      confetti({ particleCount: 75, spread: 60, origin: { y: 0.6 } });
+      setDutiesModalStaff(null);
+      notify(
+        `Saved ${updated.duties?.length || 0} module duties and ${customDuties.length} custom duties for ${updated.name}.`
+      );
+    } catch (err) {
+      setModalError(err instanceof Error ? err.message : 'Failed to update staff duties.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleToggleStaffStatus = async (emp: Employee) => {
+    if (actionLoadingId) return;
+    const nextStatus: 'active' | 'inactive' =
+      emp.status === 'active' ? 'inactive' : 'active';
+
+    setActionLoadingId(emp.id);
+    try {
+      if (isUuid(emp.id)) {
+        const accessToken = await getAccessToken();
+        if (!accessToken) {
+          notifyError('Session token missing. Please sign in again.');
+          return;
+        }
+        const res = await fetch('/api/staff/deactivate', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${accessToken}`,
+          },
+          body: JSON.stringify({
+            userId: emp.id,
+            accountStatus: nextStatus,
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+        if (!res.ok || !data.ok) {
+          notifyError(data.error || `Failed to update status for ${emp.name}.`);
+          return;
+        }
+      }
+
+      onSaveEmployee({ ...emp, status: nextStatus });
+      notify(
+        nextStatus === 'active'
+          ? `Reactivated ${emp.name} (${emp.email}).`
+          : `Deactivated ${emp.name} (${emp.email}) in Supabase Auth and database.`
+      );
+    } catch (err) {
+      notifyError(err instanceof Error ? err.message : 'Failed to update staff status.');
+    } finally {
+      setActionLoadingId(null);
+    }
+  };
+
+  const openDeleteConfirmModal = (emp: Employee) => {
+    setModalError(null);
+    setDeleteConfirmStaff(emp);
+  };
+
+  const handleConfirmDeleteStaff = async () => {
+    if (!deleteConfirmStaff || isSubmitting) return;
+    setModalError(null);
+
+    if (currentUserId && deleteConfirmStaff.id === currentUserId) {
+      setModalError('You cannot delete your own Super Administrator account.');
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      if (isUuid(deleteConfirmStaff.id)) {
+        const accessToken = await getAccessToken();
+        if (!accessToken) {
+          setModalError('Session token missing. Please sign in again before deleting staff.');
+          return;
+        }
+
+        const res = await fetch('/api/staff/delete', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${accessToken}`,
+          },
+          body: JSON.stringify({ userId: deleteConfirmStaff.id }),
+        });
+
+        const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+        if (!res.ok || !data.ok) {
+          setModalError(data.error || `Failed to delete staff account (HTTP ${res.status}).`);
+          return;
+        }
+      }
+
+      const deletedName = deleteConfirmStaff.name;
+      const deletedEmail = deleteConfirmStaff.email;
+      onDeleteEmployee?.(deleteConfirmStaff.id);
+      setDeleteConfirmStaff(null);
+      notify(`Deleted staff account ${deletedName} (${deletedEmail}).`);
+    } catch (err) {
+      setModalError(
+        err instanceof Error ? err.message : 'Network error communicating with staff deletion API.'
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleSubmitResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetPasswordStaff || isSubmitting) return;
+    setModalError(null);
+
+    if (resetNewPassword.length < 6) {
+      setModalError('New password must be at least 6 characters.');
+      return;
+    }
+    if (resetNewPassword !== resetConfirmPassword) {
+      setModalError('Passwords do not match.');
+      return;
+    }
+
+    if (!isUuid(resetPasswordStaff.id)) {
+      setModalError(
+        'This legacy demo staff record does not have a real Supabase Auth UUID. Create a new staff account to enable Supabase Auth password management.'
+      );
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      const accessToken = await getAccessToken();
+      if (!accessToken) {
+        setModalError('Session token missing. Please sign in again.');
+        return;
+      }
+
+      const res = await fetch('/api/staff/reset-password', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({
+          userId: resetPasswordStaff.id,
+          newPassword: resetNewPassword,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+      if (!res.ok || !data.ok) {
+        setModalError(data.error || `Failed to reset password (HTTP ${res.status}).`);
+        return;
+      }
+
+      const targetName = resetPasswordStaff.name;
+      setResetPasswordStaff(null);
+      setResetNewPassword('');
+      setResetConfirmPassword('');
+      notify(`Updated Supabase Auth password for ${targetName}.`);
+    } catch (err) {
+      setModalError(err instanceof Error ? err.message : 'Failed to reset password.');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const renderDutyChecklistSection = (roleName: string) => (
@@ -491,7 +752,7 @@ export function StaffManagementModule({
         </button>
       </div>
 
-      {/* Live Inline Status Notice */}
+      {/* Live Inline Status & Error Notices */}
       {statusNotice && (
         <div
           role="status"
@@ -499,6 +760,16 @@ export function StaffManagementModule({
         >
           <CheckCircle2 className="w-4 h-4 shrink-0" />
           <span>{statusNotice}</span>
+        </div>
+      )}
+
+      {errorNotice && (
+        <div
+          role="alert"
+          className="flex items-center gap-2 px-4 py-3 rounded-2xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs sm:text-sm font-semibold"
+        >
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{errorNotice}</span>
         </div>
       )}
 
@@ -607,12 +878,50 @@ export function StaffManagementModule({
                         </button>
                         <button
                           type="button"
-                          onClick={() => notify(`Password reset instructions queued for ${emp.email}.`)}
+                          onClick={() => openResetPasswordModal(emp)}
                           className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition cursor-pointer"
-                          title="Reset Password"
+                          title="Reset Password in Supabase Auth"
                           aria-label={`Reset password for ${emp.name}`}
                         >
                           <KeyRound className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={actionLoadingId === emp.id}
+                          onClick={() => handleToggleStaffStatus(emp)}
+                          className={`p-1.5 rounded-lg transition cursor-pointer disabled:opacity-50 ${
+                            emp.status === 'active'
+                              ? 'bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 text-rose-600 dark:text-rose-400'
+                              : 'bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 text-emerald-700 dark:text-emerald-300'
+                          }`}
+                          title={emp.status === 'active' ? 'Deactivate Staff Account' : 'Reactivate Staff Account'}
+                          aria-label={
+                            emp.status === 'active'
+                              ? `Deactivate ${emp.name}`
+                              : `Reactivate ${emp.name}`
+                          }
+                        >
+                          {actionLoadingId === emp.id ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : emp.status === 'active' ? (
+                            <UserX className="w-4 h-4" />
+                          ) : (
+                            <UserCheck className="w-4 h-4" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={actionLoadingId === emp.id || (Boolean(currentUserId) && emp.id === currentUserId)}
+                          onClick={() => openDeleteConfirmModal(emp)}
+                          className="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-900/50 text-rose-600 dark:text-rose-400 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                          title={
+                            currentUserId && emp.id === currentUserId
+                              ? 'Cannot delete your own active account'
+                              : `Delete ${emp.name}`
+                          }
+                          aria-label={`Delete ${emp.name}`}
+                        >
+                          <Trash2 className="w-4 h-4" />
                         </button>
                       </div>
                     </td>
@@ -643,12 +952,23 @@ export function StaffManagementModule({
             </div>
 
             <form onSubmit={handleSubmitStaff} className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {modalError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 px-3.5 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-semibold"
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{modalError}</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-slate-500 mb-1">Full Name</label>
                   <input
                     type="text"
                     required
+                    disabled={isSubmitting}
                     placeholder="e.g. Neema Kassim"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
@@ -660,33 +980,49 @@ export function StaffManagementModule({
                   <input
                     type="email"
                     required
+                    disabled={isSubmitting || Boolean(editingStaff)}
                     placeholder="neema@milecarepos.co.tz"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
+                    className="w-full p-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm disabled:opacity-60"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-500 mb-1">Phone Number</label>
+                  <input
+                    type="tel"
+                    disabled={isSubmitting}
+                    placeholder="+255 712 000 111"
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
                     className="w-full p-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm"
                   />
                 </div>
               </div>
 
-              {/* Password Section */}
-              <div className="bg-slate-50 dark:bg-slate-800/50 p-4 rounded-2xl border border-slate-200 dark:border-slate-700 space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-bold uppercase tracking-wider text-slate-500 flex items-center">
-                    <Lock className="w-3.5 h-3.5 mr-1.5" style={{ color: accentHex }} /> Staff Password Security
-                  </label>
-                  <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold">
-                    Encrypted Auth
-                  </span>
+              {/* Password Section (initial account creation only; edits use Reset Password) */}
+              {!editingStaff && (
+                <div className="bg-slate-50 dark:bg-slate-800/50 p-4 rounded-2xl border border-slate-200 dark:border-slate-700 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-bold uppercase tracking-wider text-slate-500 flex items-center">
+                      <Lock className="w-3.5 h-3.5 mr-1.5" style={{ color: accentHex }} /> Staff Login Password
+                    </label>
+                    <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold">
+                      Supabase Auth Account
+                    </span>
+                  </div>
+                  <input
+                    type="text"
+                    required
+                    minLength={6}
+                    disabled={isSubmitting}
+                    placeholder="Minimum 6 characters"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    className="w-full p-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-sm font-mono"
+                  />
                 </div>
-                <input
-                  type="text"
-                  required
-                  placeholder="Set secure password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="w-full p-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-sm font-mono"
-                />
-              </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
@@ -754,17 +1090,28 @@ export function StaffManagementModule({
               <div className="flex justify-end space-x-3 pt-4 border-t border-slate-100 dark:border-slate-800">
                 <button
                   type="button"
+                  disabled={isSubmitting}
                   onClick={() => setIsModalOpen(false)}
-                  className="px-5 py-3 rounded-xl bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-white text-sm font-medium cursor-pointer"
+                  className="px-5 py-3 rounded-xl bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-white text-sm font-medium cursor-pointer disabled:opacity-60"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-3 rounded-xl text-white text-sm font-bold shadow cursor-pointer hover:brightness-95"
+                  disabled={isSubmitting}
+                  className="px-5 py-3 rounded-xl text-white text-sm font-bold shadow cursor-pointer hover:brightness-95 flex items-center gap-2 disabled:opacity-60"
                   style={{ backgroundColor: accentHex }}
                 >
-                  {editingStaff ? 'Update Staff & Duties' : 'Create Staff Account'}
+                  {isSubmitting && <Loader2 className="w-4 h-4 animate-spin" />}
+                  <span>
+                    {isSubmitting
+                      ? editingStaff
+                        ? 'Saving Updates...'
+                        : 'Creating Auth User...'
+                      : editingStaff
+                      ? 'Update Staff & Duties'
+                      : 'Create Staff Account'}
+                  </span>
                 </button>
               </div>
             </form>
@@ -800,25 +1147,201 @@ export function StaffManagementModule({
             </div>
 
             <form onSubmit={handleSaveDutiesOnly} className="space-y-4">
+              {modalError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 px-3.5 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-semibold"
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{modalError}</span>
+                </div>
+              )}
+
               {renderDutyChecklistSection(dutiesModalStaff.position)}
 
               <div className="flex justify-end gap-3 pt-4 border-t border-slate-100 dark:border-slate-800">
                 <button
                   type="button"
+                  disabled={isSubmitting}
                   onClick={() => setDutiesModalStaff(null)}
-                  className="px-5 py-3 rounded-xl bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-white text-sm font-medium cursor-pointer"
+                  className="px-5 py-3 rounded-xl bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-white text-sm font-medium cursor-pointer disabled:opacity-60"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-3 rounded-xl text-white text-sm font-bold shadow cursor-pointer hover:brightness-95"
+                  disabled={isSubmitting}
+                  className="px-5 py-3 rounded-xl text-white text-sm font-bold shadow cursor-pointer hover:brightness-95 flex items-center gap-2 disabled:opacity-60"
                   style={{ backgroundColor: accentHex }}
                 >
-                  Save Staff Duties
+                  {isSubmitting && <Loader2 className="w-4 h-4 animate-spin" />}
+                  <span>{isSubmitting ? 'Saving...' : 'Save Staff Duties'}</span>
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Reset Staff Password Modal */}
+      {resetPasswordStaff && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white dark:bg-slate-900 max-w-md w-full p-6 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl text-slate-900 dark:text-white space-y-4 my-auto">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-lg font-extrabold flex items-center gap-2">
+                  <KeyRound className="w-4 h-4" style={{ color: accentHex }} />
+                  <span>Reset Staff Password</span>
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  {resetPasswordStaff.name} · {resetPasswordStaff.email}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setResetPasswordStaff(null)}
+                className="p-1.5 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400 cursor-pointer"
+                aria-label="Close password reset modal"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitResetPassword} className="space-y-4">
+              {modalError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 px-3.5 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-semibold"
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{modalError}</span>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-500 mb-1">
+                  New Password
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  disabled={isSubmitting}
+                  placeholder="Minimum 6 characters"
+                  value={resetNewPassword}
+                  onChange={(e) => setResetNewPassword(e.target.value)}
+                  className="w-full p-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-500 mb-1">
+                  Confirm New Password
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  disabled={isSubmitting}
+                  placeholder="Re-enter new password"
+                  value={resetConfirmPassword}
+                  onChange={(e) => setResetConfirmPassword(e.target.value)}
+                  className="w-full p-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm"
+                />
+              </div>
+
+              <div className="flex justify-end gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+                <button
+                  type="button"
+                  disabled={isSubmitting}
+                  onClick={() => setResetPasswordStaff(null)}
+                  className="px-4 py-2.5 rounded-xl bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-white text-sm font-medium cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="px-4 py-2.5 rounded-xl text-white text-sm font-bold shadow cursor-pointer hover:brightness-95 flex items-center gap-2 disabled:opacity-60"
+                  style={{ backgroundColor: accentHex }}
+                >
+                  {isSubmitting && <Loader2 className="w-4 h-4 animate-spin" />}
+                  <span>{isSubmitting ? 'Updating...' : 'Update Password'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Staff Confirmation Modal */}
+      {deleteConfirmStaff && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Delete staff ${deleteConfirmStaff.name}`}
+        >
+          <div className="bg-white dark:bg-slate-900 max-w-md w-full p-6 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl text-slate-900 dark:text-white space-y-4 my-auto">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-2xl bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+                  <Trash2 className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-lg font-extrabold">Delete Staff Account</h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {deleteConfirmStaff.name} · {deleteConfirmStaff.position}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={() => setDeleteConfirmStaff(null)}
+                className="p-1.5 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400 cursor-pointer"
+                aria-label="Close delete staff modal"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {modalError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 px-3.5 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-semibold"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{modalError}</span>
+              </div>
+            )}
+
+            <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+              Are you sure you want to permanently delete{' '}
+              <span className="font-bold text-slate-900 dark:text-white">{deleteConfirmStaff.name}</span>{' '}
+              (<span className="font-mono text-xs">{deleteConfirmStaff.email}</span>)? This removes their
+              staff record and revokes their authentication login immediately.
+            </p>
+
+            <div className="flex justify-end gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={() => setDeleteConfirmStaff(null)}
+                className="px-4 py-2.5 rounded-xl bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-white text-sm font-medium cursor-pointer disabled:opacity-60"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={handleConfirmDeleteStaff}
+                className="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-bold shadow cursor-pointer flex items-center gap-2 disabled:opacity-60"
+              >
+                {isSubmitting && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>{isSubmitting ? 'Deleting...' : 'Delete Staff'}</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

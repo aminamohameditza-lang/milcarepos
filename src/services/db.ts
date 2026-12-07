@@ -10,6 +10,7 @@ import {
   DiscountRequest,
   PromoCode,
   DiscountPolicy,
+  StockHistoryEntry,
 } from '../types';
 import { ensureProductIdentifiers } from '../utils/productIdentifiers';
 import { deletePhotosForProduct, getProductPhotoBlob } from './productMediaDb';
@@ -21,6 +22,7 @@ import {
   syncOrderToSupabase,
   syncCustomerToSupabase,
   syncEmployeeToSupabase,
+  deleteEmployeeInSupabase,
   syncExpenseToSupabase,
   syncDiscountRequestToSupabase,
   syncPromoCodeToSupabase,
@@ -40,6 +42,7 @@ const STORAGE_KEYS = {
   DISCOUNT_REQUESTS: 'bizvanguard_discount_requests',
   PROMO_CODES: 'bizvanguard_promo_codes',
   DISCOUNT_POLICIES: 'bizvanguard_discount_policies',
+  STOCK_HISTORY: 'bizvanguard_stock_history',
 };
 
 // Seed default data if none exists
@@ -272,9 +275,22 @@ export function getProducts(tenantId: string): Product[] {
   return normalizedAll.filter(p => p.tenantId === tenantId);
 }
 
+export function getStockHistory(tenantId: string): StockHistoryEntry[] {
+  const all: StockHistoryEntry[] = JSON.parse(localStorage.getItem(STORAGE_KEYS.STOCK_HISTORY) || '[]');
+  return all.filter((entry) => entry.tenantId === tenantId);
+}
+
+function appendStockHistoryEntries(entries: StockHistoryEntry[]) {
+  if (entries.length === 0) return;
+  const all: StockHistoryEntry[] = JSON.parse(localStorage.getItem(STORAGE_KEYS.STOCK_HISTORY) || '[]');
+  const next = [...all, ...entries].slice(-2000);
+  localStorage.setItem(STORAGE_KEYS.STOCK_HISTORY, JSON.stringify(next));
+}
+
 export function saveProduct(product: Product) {
   const all: Product[] = JSON.parse(localStorage.getItem(STORAGE_KEYS.PRODUCTS) || '[]');
   const idx = all.findIndex(p => p.id === product.id);
+  const existing = idx >= 0 ? all[idx] : undefined;
   const { products: normalizedSingle } = ensureProductIdentifiers([product]);
   const readyProduct = normalizedSingle[0];
   if (idx >= 0) {
@@ -283,6 +299,24 @@ export function saveProduct(product: Product) {
     all.push(readyProduct);
   }
   localStorage.setItem(STORAGE_KEYS.PRODUCTS, JSON.stringify(all));
+
+  if (!existing || existing.stock !== readyProduct.stock) {
+    const prevStock = existing ? existing.stock : readyProduct.stock;
+    appendStockHistoryEntries([
+      {
+        id: `sh-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        tenantId: readyProduct.tenantId,
+        branchId: readyProduct.branchId,
+        productId: readyProduct.id,
+        previousStock: prevStock,
+        newStock: readyProduct.stock,
+        delta: readyProduct.stock - prevStock,
+        reason: !existing ? 'initial' : readyProduct.stock > prevStock ? 'restock' : 'manual_edit',
+        createdAt: new Date().toISOString(),
+      },
+    ]);
+  }
+
   syncProductToSupabase(readyProduct, getProductPhotoBlob).catch(() => undefined);
 }
 
@@ -290,17 +324,36 @@ export function saveProductsBulk(productsToSave: Product[]) {
   if (productsToSave.length === 0) return;
   const all: Product[] = JSON.parse(localStorage.getItem(STORAGE_KEYS.PRODUCTS) || '[]');
   const { products: normalizedBatch } = ensureProductIdentifiers(productsToSave);
+  const historyEntries: StockHistoryEntry[] = [];
+  const nowIso = new Date().toISOString();
 
   for (const item of normalizedBatch) {
     const idx = all.findIndex((p) => p.id === item.id);
+    const existing = idx >= 0 ? all[idx] : undefined;
     if (idx >= 0) {
       all[idx] = item;
     } else {
       all.push(item);
     }
+
+    if (!existing || existing.stock !== item.stock) {
+      const prevStock = existing ? existing.stock : item.stock;
+      historyEntries.push({
+        id: `sh-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        tenantId: item.tenantId,
+        branchId: item.branchId,
+        productId: item.id,
+        previousStock: prevStock,
+        newStock: item.stock,
+        delta: item.stock - prevStock,
+        reason: 'csv_import',
+        createdAt: nowIso,
+      });
+    }
   }
 
   localStorage.setItem(STORAGE_KEYS.PRODUCTS, JSON.stringify(all));
+  appendStockHistoryEntries(historyEntries);
   for (const item of normalizedBatch) {
     syncProductToSupabase(item, getProductPhotoBlob).catch(() => undefined);
   }
@@ -334,15 +387,31 @@ export function saveOrder(order: Order) {
   // Deduct stock
   const products: Product[] = JSON.parse(localStorage.getItem(STORAGE_KEYS.PRODUCTS) || '[]');
   const modifiedProducts: Product[] = [];
+  const historyEntries: StockHistoryEntry[] = [];
+  const nowIso = order.createdAt || new Date().toISOString();
+
   for (const item of order.items) {
     const prod = products.find((p: Product) => p.id === item.productId);
     if (prod) {
+      const prevStock = prod.stock;
       prod.stock = Math.max(0, prod.stock - item.quantity);
-      prod.updatedAt = new Date().toISOString();
+      prod.updatedAt = nowIso;
       modifiedProducts.push(prod);
+      historyEntries.push({
+        id: `sh-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        tenantId: prod.tenantId,
+        branchId: prod.branchId,
+        productId: prod.id,
+        previousStock: prevStock,
+        newStock: prod.stock,
+        delta: prod.stock - prevStock,
+        reason: 'sale',
+        createdAt: nowIso,
+      });
     }
   }
   localStorage.setItem(STORAGE_KEYS.PRODUCTS, JSON.stringify(products));
+  appendStockHistoryEntries(historyEntries);
   syncOrderToSupabase(order).catch(() => undefined);
   for (const prod of modifiedProducts) {
     syncProductToSupabase(prod).catch(() => undefined);
@@ -383,6 +452,13 @@ export function saveEmployee(employee: Employee) {
   }
   localStorage.setItem(STORAGE_KEYS.EMPLOYEES, JSON.stringify(all));
   syncEmployeeToSupabase(employee).catch(() => undefined);
+}
+
+export function deleteEmployee(employeeId: string) {
+  const all: Employee[] = JSON.parse(localStorage.getItem(STORAGE_KEYS.EMPLOYEES) || '[]');
+  const remaining = all.filter(e => e.id !== employeeId);
+  localStorage.setItem(STORAGE_KEYS.EMPLOYEES, JSON.stringify(remaining));
+  deleteEmployeeInSupabase(employeeId).catch(() => undefined);
 }
 
 export function getExpenses(tenantId: string): Expense[] {

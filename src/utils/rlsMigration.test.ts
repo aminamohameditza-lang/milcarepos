@@ -43,3 +43,37 @@ test('supabase/schema.sql is synchronized with business_id isolation policies', 
   assert.ok(content.includes('alter table public.profiles enable row level security'), 'schema.sql must enable RLS on profiles');
   assert.ok(content.includes('alter table public.businesses enable row level security'), 'schema.sql must enable RLS on businesses');
 });
+
+test('modular supabase/sql scripts 001..009 and verification_queries exist with required tables, triggers, RLS, and roles', () => {
+  const sqlDir = path.resolve(process.cwd(), 'supabase/sql');
+  const expectedFiles = [
+    '001_create_businesses.sql',
+    '002_create_profiles.sql',
+    '003_create_roles_permissions.sql',
+    '004_create_database_relationships.sql',
+    '005_create_functions_triggers.sql',
+    '006_enable_rls.sql',
+    '007_create_rls_policies.sql',
+    '008_seed_default_permissions.sql',
+    '009_create_default_staff_roles.sql',
+    'verification_queries.sql',
+  ];
+
+  for (const file of expectedFiles) {
+    const fullPath = path.join(sqlDir, file);
+    assert.equal(fs.existsSync(fullPath), true, `${file} must exist`);
+  }
+
+  const profilesSql = fs.readFileSync(path.join(sqlDir, '002_create_profiles.sql'), 'utf8');
+  assert.ok(profilesSql.includes('REFERENCES auth.users(id) ON DELETE CASCADE'), 'profiles.id must reference auth.users(id)');
+
+  const triggersSql = fs.readFileSync(path.join(sqlDir, '005_create_functions_triggers.sql'), 'utf8');
+  assert.ok(triggersSql.includes('prevent_unauthorized_profile_escalation'), 'Must define profile escalation guard trigger');
+  assert.ok(triggersSql.includes('protect_business_ownership'), 'Must define business ownership guard trigger');
+
+  const rolesSql = fs.readFileSync(path.join(sqlDir, '009_create_default_staff_roles.sql'), 'utf8');
+  for (const roleName of ['super_admin', 'manager', 'cashier', 'accountant', 'storekeeper', 'salesperson']) {
+    assert.ok(rolesSql.includes(`'${roleName}'`), `Must seed role ${roleName}`);
+  }
+});
+

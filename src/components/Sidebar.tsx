@@ -1,6 +1,7 @@
 import { Tenant, Branch, Language } from '../types';
 import { translations } from '../i18n/translations';
 import { getSidebarTranslations, formatStaffBadge } from '../utils/sidebarNavigation';
+import { normalizeCanonicalRole } from '../utils/staffAuthBackend';
 import { 
   LayoutDashboard, 
   ShoppingCart, 
@@ -69,8 +70,11 @@ export function Sidebar({
   const t = translations[language];
   const tSidebar = getSidebarTranslations(language);
 
-  const isCashier = userRole.toLowerCase().includes('cashier') || userName.toLowerCase().includes('neema');
-  const isStoreKeeper = userRole.toLowerCase().includes('keeper') || userName.toLowerCase().includes('juma');
+  const canonicalRole = normalizeCanonicalRole(userRole);
+  const isSuperAdmin =
+    userAccountType === 'super_admin' ||
+    userAccountType === 'business_owner' ||
+    canonicalRole === 'super_admin';
 
   const allMenuItems = [
     { id: 'dashboard', label: tSidebar.dashboard, icon: LayoutDashboard, roles: ['all'] },
@@ -92,17 +96,40 @@ export function Sidebar({
     { id: 'settings', label: tSidebar.settings, icon: Settings, roles: ['owner', 'admin', 'super administrator'] },
   ];
 
-  const menuItems = allMenuItems.filter(item => {
-    if (userAccountType === 'staff' && Array.isArray(userPermissions) && userPermissions.length > 0) {
+  const menuItems = allMenuItems.filter((item) => {
+    if (isSuperAdmin) {
+      return true;
+    }
+    if (Array.isArray(userPermissions) && userPermissions.length > 0) {
       return userPermissions.includes(item.id);
     }
-    if (isCashier) {
+    if (canonicalRole === 'cashier') {
       return ['dashboard', 'pos', 'sync'].includes(item.id);
     }
-    if (isStoreKeeper) {
-      return ['dashboard', 'inventory', 'sync'].includes(item.id);
+    if (canonicalRole === 'storekeeper') {
+      return ['dashboard', 'inventory', 'distribution', 'sync'].includes(item.id);
     }
-    return true;
+    if (canonicalRole === 'salesperson') {
+      return ['dashboard', 'pos', 'crm', 'credit', 'sync'].includes(item.id);
+    }
+    if (canonicalRole === 'accountant') {
+      return ['dashboard', 'reports', 'credit', 'projects', 'discounts', 'sync'].includes(item.id);
+    }
+    if (canonicalRole === 'manager') {
+      return [
+        'dashboard',
+        'pos',
+        'inventory',
+        'discounts',
+        'reports',
+        'branches',
+        'crm',
+        'credit',
+        'distribution',
+        'sync',
+      ].includes(item.id);
+    }
+    return ['dashboard', 'pos', 'sync'].includes(item.id);
   });
 
   const content = (

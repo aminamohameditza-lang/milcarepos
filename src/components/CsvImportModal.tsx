@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
-import { Language, Product, Tenant } from '../types';
+import { Branch, Language, Product, Tenant } from '../types';
+import { resolveProductBranchId } from '../utils/productBranchAssignment';
 import {
   CsvStockUpdateMode,
   INVENTORY_CSV_TEMPLATE_HEADERS,
@@ -18,6 +19,7 @@ import {
 
 interface CsvImportModalProps {
   tenant: Tenant;
+  branches?: Branch[];
   products: Product[];
   currentBranchId: string;
   language: Language;
@@ -39,6 +41,7 @@ export function triggerCsvFileDownload(csvContent: string, filename: string) {
 
 export function CsvImportModal({
   tenant,
+  branches = [],
   products,
   currentBranchId,
   language,
@@ -51,6 +54,13 @@ export function CsvImportModal({
   const [csvText, setCsvText] = useState('');
   const [selectedFileName, setSelectedFileName] = useState('');
   const [stockMode, setStockMode] = useState<CsvStockUpdateMode>('replace');
+  const [targetBranchId, setTargetBranchId] = useState(() =>
+    resolveProductBranchId({
+      currentBranchFilter: currentBranchId,
+      branches,
+      fallbackBranchId: products[0]?.branchId,
+    })
+  );
   const [fileError, setFileError] = useState('');
   const [isDragging, setIsDragging] = useState(false);
 
@@ -63,10 +73,10 @@ export function CsvImportModal({
       csvText,
       existingProducts: products,
       tenantId: tenant.id,
-      branchId: currentBranchId,
+      branchId: targetBranchId,
       stockMode,
     });
-  }, [csvText, products, tenant.id, currentBranchId, stockMode]);
+  }, [csvText, products, tenant.id, targetBranchId, stockMode]);
 
   const handleDownloadTemplate = () => {
     const csv = generateInventoryCsvTemplate(products);
@@ -217,6 +227,28 @@ export function CsvImportModal({
                   Add to Current Stock
                 </button>
               </div>
+              {branches.length > 0 && (
+                <div className="pt-1">
+                  <label
+                    htmlFor="csv-target-branch"
+                    className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1"
+                  >
+                    Assign New Products to Branch
+                  </label>
+                  <select
+                    id="csv-target-branch"
+                    value={targetBranchId}
+                    onChange={(e) => setTargetBranchId(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100"
+                  >
+                    {branches.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
             </div>
           </div>
 

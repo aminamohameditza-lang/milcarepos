@@ -1,7 +1,8 @@
 import { useRef, useState } from 'react';
-import { BarcodeFormat, Language, Product, ProductPhotoRef, Tenant } from '../../types';
+import { BarcodeFormat, Branch, Language, Order, Product, ProductPhotoRef, StockHistoryEntry, Tenant } from '../../types';
 import { translations } from '../../i18n/translations';
 import { validateProductDraft } from '../../utils/settingsValidation';
+import { getBranchDisplayName, resolveProductBranchId } from '../../utils/productBranchAssignment';
 import {
   buildProductQrPayload,
   findProductByScannedCode,
@@ -20,10 +21,12 @@ import { LabelMode, LabelPrintingModal } from '../LabelPrintingModal';
 import { ProductScannerModal } from '../ProductScannerModal';
 import { CsvImportModal, triggerCsvFileDownload } from '../CsvImportModal';
 import { MinStockConfigModal } from '../MinStockConfigModal';
+import { ProductStockTrendChart } from '../ProductStockTrendChart';
 import { generateInventoryCsvTemplate } from '../../utils/inventoryCsv';
 import {
   AlertTriangle,
   Barcode,
+  Building2,
   Camera,
   Download,
   Edit3,
@@ -37,13 +40,17 @@ import {
   Search,
   SlidersHorizontal,
   Trash2,
+  TrendingUp,
   Upload,
   X,
 } from 'lucide-react';
 
 interface InventoryModuleProps {
   tenant: Tenant;
+  branches?: Branch[];
   products: Product[];
+  orders?: Order[];
+  stockHistory?: StockHistoryEntry[];
   currentBranchId: string;
   language: Language;
   onSaveProduct: (product: Product) => void;
@@ -75,7 +82,10 @@ const SUPPLIER_SUGGESTIONS = [
 
 export function InventoryModule({
   tenant,
+  branches = [],
   products,
+  orders = [],
+  stockHistory = [],
   currentBranchId,
   language,
   onSaveProduct,
@@ -93,6 +103,13 @@ export function InventoryModule({
   const [name, setName] = useState('');
   const [sku, setSku] = useState('');
   const [category, setCategory] = useState(TEN_CATEGORIES[0]);
+  const [branchId, setBranchId] = useState(() =>
+    resolveProductBranchId({
+      currentBranchFilter: currentBranchId,
+      branches,
+      fallbackBranchId: products[0]?.branchId,
+    })
+  );
   const [description, setDescription] = useState('');
   const [supplier, setSupplier] = useState('');
   const [price, setPrice] = useState(0);
@@ -122,6 +139,7 @@ export function InventoryModule({
   const [isScannerOpen, setIsScannerOpen] = useState(false);
   const [isCsvImportOpen, setIsCsvImportOpen] = useState(false);
   const [isMinStockConfigOpen, setIsMinStockConfigOpen] = useState(false);
+  const [selectedTrendProductId, setSelectedTrendProductId] = useState<string>('');
 
   const formQrSvgRef = useRef<SVGSVGElement | null>(null);
   const formBarcodeSvgRef = useRef<SVGSVGElement | null>(null);
@@ -173,6 +191,13 @@ export function InventoryModule({
     setName('');
     setSku(generateUniqueSku('PRD', products));
     setCategory(TEN_CATEGORIES[0]);
+    setBranchId(
+      resolveProductBranchId({
+        currentBranchFilter: currentBranchId,
+        branches,
+        fallbackBranchId: products[0]?.branchId,
+      })
+    );
     setDescription('');
     setSupplier('');
     setPrice(1000);
@@ -195,6 +220,14 @@ export function InventoryModule({
     setName(p.name);
     setSku(p.sku);
     setCategory(p.category);
+    setBranchId(
+      resolveProductBranchId({
+        selectedBranchId: p.branchId,
+        currentBranchFilter: currentBranchId,
+        branches,
+        fallbackBranchId: p.branchId,
+      })
+    );
     setDescription(p.description || '');
     setSupplier(p.supplier || '');
     setPrice(p.price);
@@ -249,14 +282,17 @@ export function InventoryModule({
       return;
     }
 
+    const resolvedBranchId = resolveProductBranchId({
+      selectedBranchId: branchId,
+      currentBranchFilter: currentBranchId,
+      branches,
+      fallbackBranchId: editingProduct?.branchId || products[0]?.branchId,
+    });
+
     const product: Product = {
       id: editingProduct ? editingProduct.id : draftProductId,
       tenantId: tenant.id,
-      branchId: editingProduct
-        ? editingProduct.branchId
-        : currentBranchId === 'all'
-        ? products[0]?.branchId || 'b-1'
-        : currentBranchId,
+      branchId: resolvedBranchId,
       name: name.trim(),
       sku: sku.trim().toUpperCase(),
       category: category.trim() || TEN_CATEGORIES[0],
@@ -277,10 +313,11 @@ export function InventoryModule({
     onSaveProduct(product);
     setFormError('');
     setIsModalOpen(false);
+    const assignedBranchName = getBranchDisplayName(resolvedBranchId, branches);
     setBannerMessage(
       editingProduct
-        ? `${product.name} updated with QR, barcode & photos saved.`
-        : `${product.name} added with unique QR code & ${barcodeFormat} barcode.`
+        ? `${product.name} updated and assigned to ${assignedBranchName}.`
+        : `${product.name} added to ${assignedBranchName} with QR & ${barcodeFormat} barcode.`
     );
     setTimeout(() => setBannerMessage(''), 4000);
   };
@@ -297,18 +334,46 @@ export function InventoryModule({
   return (
     <div className="space-y-6">
       {/* Header & Controls */}
-      <div className="bg-white dark:bg-slate-900 p-5 sm:p-6 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
-        <div>
-          <h1 className="text-xl font-bold text-slate-900 dark:text-white flex items-center">
-            <Package className="w-5 h-5 mr-2 text-[#0d6b43]" /> {t.inventory}
-          </h1>
-          <p className="text-slate-500 dark:text-slate-400 text-sm mt-0.5">
-            Manage products, real uploaded photos, auto-generated QR &amp; Code 128 / EAN-13 barcodes, and label printing.
-          </p>
+      <div className="bg-white dark:bg-slate-900 p-5 sm:p-6 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h1 className="text-xl font-bold text-slate-900 dark:text-white flex items-center">
+              <Package className="w-5 h-5 mr-2 text-[#0d6b43]" /> {t.inventory}
+            </h1>
+            <p className="text-slate-500 dark:text-slate-400 text-sm mt-0.5">
+              Manage products, real uploaded photos, auto-generated QR &amp; Code 128 / EAN-13 barcodes, and label printing.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setIsScannerOpen(true)}
+              className="px-3.5 py-2 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+            >
+              <Camera className="w-4 h-4 text-[#0d6b43]" /> Scan Code
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setLabelPrinterState({ mode: 'combined' })}
+              className="px-3.5 py-2 rounded-2xl bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 text-white font-bold text-xs flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+            >
+              <Printer className="w-4 h-4" /> Print Labels
+            </button>
+
+            <button
+              type="button"
+              onClick={openAddModal}
+              className="bg-[#0d6b43] hover:bg-[#094e31] text-white px-4 py-2 rounded-2xl font-bold text-xs sm:text-sm flex items-center shadow-lg shadow-[#0d6b43]/30 transition cursor-pointer whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4 mr-1.5" /> {t.addProduct}
+            </button>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
-          <div className="relative flex-1 min-w-[190px] sm:w-52">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+          <div className="relative flex-1 md:max-w-sm">
             <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
             <input
               type="text"
@@ -319,58 +384,36 @@ export function InventoryModule({
             />
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              const csv = generateInventoryCsvTemplate(products);
-              triggerCsvFileDownload(csv, 'milecarepos-inventory-template.csv');
-              setBannerMessage('Downloaded CSV import template (milecarepos-inventory-template.csv).');
-              setTimeout(() => setBannerMessage(''), 4000);
-            }}
-            className="px-3 py-2.5 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
-          >
-            <FileSpreadsheet className="w-4 h-4 text-[#0d6b43]" /> Download Template
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const csv = generateInventoryCsvTemplate(products);
+                triggerCsvFileDownload(csv, 'milecarepos-inventory-template.csv');
+                setBannerMessage('Downloaded CSV import template (milecarepos-inventory-template.csv).');
+                setTimeout(() => setBannerMessage(''), 4000);
+              }}
+              className="px-3.5 py-2 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+            >
+              <FileSpreadsheet className="w-4 h-4 text-[#0d6b43]" /> Download Template
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setIsCsvImportOpen(true)}
-            className="px-3 py-2.5 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
-          >
-            <Upload className="w-4 h-4 text-[#0d6b43]" /> Import CSV
-          </button>
+            <button
+              type="button"
+              onClick={() => setIsCsvImportOpen(true)}
+              className="px-3.5 py-2 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+            >
+              <Upload className="w-4 h-4 text-[#0d6b43]" /> Import CSV
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setIsMinStockConfigOpen(true)}
-            className="px-3 py-2.5 rounded-2xl bg-amber-50 dark:bg-amber-950/60 hover:bg-amber-100 dark:hover:bg-amber-900/60 border border-amber-200 dark:border-amber-800/70 text-amber-800 dark:text-amber-300 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
-          >
-            <SlidersHorizontal className="w-4 h-4" /> Min Stock Levels
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setIsScannerOpen(true)}
-            className="px-3 py-2.5 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
-          >
-            <Camera className="w-4 h-4 text-[#0d6b43]" /> Scan Code
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setLabelPrinterState({ mode: 'combined' })}
-            className="px-3 py-2.5 rounded-2xl bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 text-white font-bold text-xs flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
-          >
-            <Printer className="w-4 h-4" /> Print Labels
-          </button>
-
-          <button
-            type="button"
-            onClick={openAddModal}
-            className="bg-[#0d6b43] hover:bg-[#094e31] text-white px-4 py-2.5 rounded-2xl font-bold text-xs sm:text-sm flex items-center shadow-lg shadow-[#0d6b43]/30 transition cursor-pointer whitespace-nowrap"
-          >
-            <Plus className="w-4 h-4 mr-1.5" /> {t.addProduct}
-          </button>
+            <button
+              type="button"
+              onClick={() => setIsMinStockConfigOpen(true)}
+              className="px-3.5 py-2 rounded-2xl bg-amber-50 dark:bg-amber-950/60 hover:bg-amber-100 dark:hover:bg-amber-900/60 border border-amber-200 dark:border-amber-800/70 text-amber-800 dark:text-amber-300 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+            >
+              <SlidersHorizontal className="w-4 h-4" /> Min Stock Levels
+            </button>
+          </div>
         </div>
       </div>
 
@@ -392,31 +435,30 @@ export function InventoryModule({
           <table className="w-full text-left text-sm">
             <thead className="bg-slate-50 dark:bg-slate-800/50 text-slate-500 dark:text-slate-400 uppercase text-[11px]">
               <tr>
-                <th className="p-4">Product Photo &amp; Details</th>
-                <th className="p-4">SKU &amp; Codes</th>
-                <th className="p-4">{t.category}</th>
-                <th className="p-4">{t.price}</th>
-                <th className="p-4">Cost Price</th>
-                <th className="p-4">{t.stock}</th>
-                <th className="p-4">Min Level</th>
-                <th className="p-4">{t.status}</th>
-                <th className="p-4 text-right">{t.actions}</th>
+                <th className="px-3.5 py-3.5">Product Photo &amp; Details</th>
+                <th className="px-2.5 py-3.5">SKU &amp; Codes</th>
+                <th className="px-2.5 py-3.5">{t.category} &amp; Branch</th>
+                <th className="px-2.5 py-3.5">Price / Cost</th>
+                <th className="px-2.5 py-3.5">{t.stock} / Min</th>
+                <th className="px-2.5 py-3.5">{t.status}</th>
+                <th className="px-3.5 py-3.5 text-right">{t.actions}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
               {branchProducts.map((product) => {
                 const isLow = product.stock <= product.minStockAlert;
                 const hasPhotos = Boolean(product.photos && product.photos.length > 0);
+                const branchLabel = getBranchDisplayName(product.branchId, branches);
                 return (
                   <tr
                     key={product.id}
                     className="hover:bg-slate-50/50 dark:hover:bg-slate-800/30 transition"
                   >
-                    <td className="p-4">
-                      <div className="flex items-center space-x-3">
+                    <td className="px-3.5 py-3.5">
+                      <div className="flex items-center space-x-2.5">
                         <ProductPhotoThumbnail
                           product={product}
-                          sizeClass="w-11 h-11"
+                          sizeClass="w-10 h-10"
                           showCountBadge
                           onClick={
                             hasPhotos
@@ -434,74 +476,91 @@ export function InventoryModule({
                           <button
                             type="button"
                             onClick={() => setDetailsProductId(product.id)}
-                            className="font-bold text-slate-900 dark:text-white hover:text-[#0d6b43] dark:hover:text-emerald-400 text-left cursor-pointer"
+                            className="font-bold text-slate-900 dark:text-white hover:text-[#0d6b43] dark:hover:text-emerald-400 text-left cursor-pointer leading-snug"
                           >
                             {product.name}
                           </button>
-                          <div className="text-[11px] text-slate-500 truncate max-w-[220px]">
+                          <div className="text-[11px] text-slate-500 truncate max-w-[165px]">
                             {product.supplier || 'Standard Supplier'}
                           </div>
                         </div>
                       </div>
                     </td>
 
-                    <td className="p-4 font-mono text-xs space-y-0.5">
+                    <td className="px-2.5 py-3.5 font-mono text-xs space-y-0.5 whitespace-nowrap">
                       <div className="font-bold text-slate-800 dark:text-slate-200">{product.sku}</div>
                       <div className="text-[11px] text-slate-500 flex items-center gap-1">
-                        <Barcode className="w-3 h-3 text-[#0d6b43]" />
+                        <Barcode className="w-3 h-3 text-[#0d6b43] shrink-0" />
                         {product.barcode}
                       </div>
                       <div className="text-[10px] text-slate-400 flex items-center gap-1">
-                        <QrCode className="w-3 h-3 text-[#0d6b43]" />
+                        <QrCode className="w-3 h-3 text-[#0d6b43] shrink-0" />
                         {product.qrCodeId}
                       </div>
                     </td>
 
-                    <td className="p-4">
-                      <span className="px-2.5 py-1 bg-emerald-50 dark:bg-emerald-950/50 text-[#0d6b43] dark:text-emerald-400 rounded-lg text-xs font-semibold whitespace-nowrap">
+                    <td className="px-2.5 py-3.5 space-y-1.5">
+                      <span className="inline-block px-2.5 py-1 bg-emerald-50 dark:bg-emerald-950/50 text-[#0d6b43] dark:text-emerald-400 rounded-lg text-xs font-semibold whitespace-nowrap">
                         {product.category}
                       </span>
+                      <div className="text-[11px] font-medium text-slate-600 dark:text-slate-300 flex items-center gap-1 whitespace-nowrap">
+                        <Building2 className="w-3 h-3 text-slate-400 shrink-0" />
+                        <span>{branchLabel}</span>
+                      </div>
                     </td>
 
-                    <td className="p-4 font-bold text-slate-900 dark:text-white tabular-nums">
-                      {currencySymbol}{product.price.toLocaleString()}
+                    <td className="px-2.5 py-3.5 tabular-nums whitespace-nowrap">
+                      <div className="font-bold text-slate-900 dark:text-white">
+                        {currencySymbol}{product.price.toLocaleString()}
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        Cost: {currencySymbol}{product.costPrice.toLocaleString()}
+                      </div>
                     </td>
 
-                    <td className="p-4 text-slate-500 tabular-nums">
-                      {currencySymbol}{product.costPrice.toLocaleString()}
-                    </td>
-
-                    <td className="p-4 tabular-nums">
-                      <span className="font-semibold text-slate-900 dark:text-white">
+                    <td className="px-2.5 py-3.5 tabular-nums whitespace-nowrap">
+                      <div className="font-semibold text-slate-900 dark:text-white">
                         {product.stock} {product.unit}
-                      </span>
-                    </td>
-
-                    <td className="p-4 tabular-nums">
+                      </div>
                       <button
                         type="button"
                         onClick={() => setIsMinStockConfigOpen(true)}
                         title={`Configure minimum stock level for ${product.name}`}
-                        className="text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-[#0d6b43] dark:hover:text-emerald-400 underline decoration-dotted cursor-pointer"
+                        className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 hover:text-[#0d6b43] dark:hover:text-emerald-400 underline decoration-dotted cursor-pointer whitespace-nowrap"
                       >
-                        {product.minStockAlert} {product.unit}
+                        Min: {product.minStockAlert} {product.unit}
                       </button>
                     </td>
 
-                    <td className="p-4">
+                    <td className="px-2.5 py-3.5 whitespace-nowrap">
                       {isLow ? (
                         <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium bg-rose-50 text-rose-600 dark:bg-rose-950/50 dark:text-rose-400 whitespace-nowrap">
                           <AlertTriangle className="w-3 h-3 mr-1" /> Low Stock
                         </span>
                       ) : (
-                        <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-50 text-[#0d6b43] dark:bg-emerald-950/50 dark:text-emerald-400">
+                        <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-50 text-[#0d6b43] dark:bg-emerald-950/50 dark:text-emerald-400 whitespace-nowrap">
                           Healthy
                         </span>
                       )}
                     </td>
 
-                    <td className="p-4 text-right">
-                      <div className="inline-flex items-center gap-1.5">
+                    <td className="px-3.5 py-3.5 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          title="View 30-Day Stock Trend"
+                          aria-label={`View 30-day stock trend for ${product.name}`}
+                          onClick={() => {
+                            setSelectedTrendProductId(product.id);
+                            const el = document.getElementById('inventory-stock-trends-section');
+                            if (el) {
+                              el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                            }
+                          }}
+                          className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 text-[#0d6b43] dark:text-emerald-400 transition cursor-pointer"
+                        >
+                          <TrendingUp className="w-4 h-4" />
+                        </button>
                         <button
                           type="button"
                           title="View Details, QR & Barcode"
@@ -548,7 +607,7 @@ export function InventoryModule({
 
               {branchProducts.length === 0 && (
                 <tr>
-                  <td colSpan={9} className="p-12 text-center text-slate-400">
+                  <td colSpan={7} className="p-12 text-center text-slate-400">
                     No products found. Click &ldquo;+ Add Product&rdquo; or &ldquo;Import CSV&rdquo; to add items.
                   </td>
                 </tr>
@@ -557,6 +616,15 @@ export function InventoryModule({
           </table>
         </div>
       </div>
+
+      {/* 30-Day Historical Stock Level Trends Chart (Recharts) */}
+      <ProductStockTrendChart
+        products={branchProducts.length > 0 ? branchProducts : products}
+        selectedProductId={selectedTrendProductId}
+        onSelectProduct={setSelectedTrendProductId}
+        stockHistory={stockHistory}
+        orders={orders}
+      />
 
       {/* Add / Edit Product Modal */}
       {isModalOpen && (
@@ -641,8 +709,8 @@ export function InventoryModule({
                 </div>
               </div>
 
-              {/* Row 2: Category, Unit, Supplier */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              {/* Row 2: Category, Assigned Branch, Unit, Supplier */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
                     Product Category
@@ -657,6 +725,31 @@ export function InventoryModule({
                         {cat}
                       </option>
                     ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="product-branch-select"
+                    className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1"
+                  >
+                    Assigned Branch *
+                  </label>
+                  <select
+                    id="product-branch-select"
+                    value={branchId}
+                    onChange={(e) => setBranchId(e.target.value)}
+                    className="w-full p-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm"
+                  >
+                    {branches.length > 0 ? (
+                      branches.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name}
+                        </option>
+                      ))
+                    ) : (
+                      <option value={branchId}>{getBranchDisplayName(branchId, branches)}</option>
+                    )}
                   </select>
                 </div>
 
@@ -952,6 +1045,7 @@ export function InventoryModule({
       {activeDetailsProduct && (
         <ProductDetailsModal
           tenant={tenant}
+          branches={branches}
           product={activeDetailsProduct}
           allProducts={products}
           onClose={() => setDetailsProductId(null)}
@@ -1019,6 +1113,7 @@ export function InventoryModule({
       {isCsvImportOpen && (
         <CsvImportModal
           tenant={tenant}
+          branches={branches}
           products={products}
           currentBranchId={currentBranchId}
           language={language}

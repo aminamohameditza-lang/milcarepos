@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
-import { Product, Tenant } from '../types';
+import { Branch, Product, Tenant } from '../types';
+import { assignProductToBranch, getBranchDisplayName } from '../utils/productBranchAssignment';
 import { buildProductQrPayload, generateUniqueQrCodeId } from '../utils/productIdentifiers';
 import { ProductPhotoThumbnail, useProductPhotoGallery } from './ProductPhotoThumbnail';
 import {
@@ -9,6 +10,7 @@ import {
 } from './ProductCodeGraphic';
 import {
   Barcode,
+  Building2,
   Download,
   Edit3,
   Package,
@@ -22,6 +24,7 @@ import {
 
 interface ProductDetailsModalProps {
   tenant: Tenant;
+  branches?: Branch[];
   product: Product;
   allProducts: Product[];
   onClose: () => void;
@@ -33,6 +36,7 @@ interface ProductDetailsModalProps {
 
 export function ProductDetailsModal({
   tenant,
+  branches = [],
   product,
   allProducts,
   onClose,
@@ -158,15 +162,44 @@ export function ProductDetailsModal({
                 {product.description || 'No description provided for this product.'}
               </p>
             </div>
-            <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 space-y-1.5">
+            <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 space-y-2">
               <div className="text-xs font-bold text-slate-500 flex items-center gap-1.5">
-                <Truck className="w-3.5 h-3.5 text-[#0d6b43]" /> Supplier & Reorder
+                <Truck className="w-3.5 h-3.5 text-[#0d6b43]" /> Supplier &amp; Branch Assignment
               </div>
               <div className="text-sm font-semibold text-slate-900 dark:text-white">
                 {product.supplier || 'General Wholesale Supplier'}
               </div>
               <div className="text-xs text-slate-500 tabular-nums">
                 Safety Alert Threshold: {product.minStockAlert} {product.unit}
+              </div>
+              <div className="pt-1 border-t border-slate-200/70 dark:border-slate-700/70 space-y-1">
+                <div className="text-[11px] font-bold text-slate-500 flex items-center gap-1">
+                  <Building2 className="w-3 h-3 text-[#0d6b43]" />
+                  <span>Assigned Branch</span>
+                </div>
+                {branches.length > 0 ? (
+                  <select
+                    aria-label="Reassign product branch"
+                    value={product.branchId}
+                    onChange={(e) => {
+                      const assigned = assignProductToBranch(product, e.target.value, branches);
+                      if (assigned.ok) {
+                        onUpdateProduct(assigned.product);
+                      }
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100"
+                  >
+                    {branches.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    {getBranchDisplayName(product.branchId, branches)}
+                  </div>
+                )}
               </div>
             </div>
           </div>

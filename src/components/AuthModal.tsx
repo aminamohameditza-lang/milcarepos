@@ -12,7 +12,7 @@ import {
   setSessionSupabaseConfig,
   testSupabaseConnection,
 } from '../services/supabaseClient';
-import { Mail, Lock, ArrowRight, Eye, EyeOff, Loader2, AlertCircle, CheckCircle2, User } from 'lucide-react';
+import { Mail, Lock, ArrowRight, Eye, EyeOff, Loader2, AlertCircle, CheckCircle2, User, Building2 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 
 interface AuthModalProps {
@@ -35,6 +35,7 @@ export function AuthModal({
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [fullName, setFullName] = useState('');
+  const [businessName, setBusinessName] = useState('');
   const [rememberMe, setRememberMe] = useState(true);
   const [showPassword, setShowPassword] = useState(false);
   const [successNotice, setSuccessNotice] = useState<string | null>(null);
@@ -109,7 +110,13 @@ export function AuthModal({
         confetti({ particleCount: 100, spread: 70, origin: { y: 0.6 } });
         onSuccessAuth(res.user);
       } else {
-        const res = await signUpWithSupabaseAuth(email, password, fullName, confirmPassword);
+        const res = await signUpWithSupabaseAuth(
+          email,
+          password,
+          fullName,
+          confirmPassword,
+          businessName
+        );
         if (!res.ok) {
           setAuthError(res.error || 'Unable to create account. Please try again.');
           return;
@@ -340,24 +347,43 @@ export function AuthModal({
         {/* Form */}
         <form onSubmit={handleSubmit} noValidate className="space-y-4">
           {!isSignIn && (
-            <div>
-              <label htmlFor="auth-full-name" className="block text-xs font-semibold text-slate-500 mb-1">
-                FULL NAME / BUSINESS OWNER
-              </label>
-              <div className="relative">
-                <User className="absolute left-3.5 top-3.5 w-4 h-4 text-slate-400" />
-                <input
-                  id="auth-full-name"
-                  type="text"
-                  required
-                  disabled={loading}
-                  placeholder="Amina Mohamedi"
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
-                  className="w-full pl-10 pr-4 py-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm focus:outline-none focus:border-[#0d6b43] disabled:opacity-60"
-                />
+            <>
+              <div>
+                <label htmlFor="auth-full-name" className="block text-xs font-semibold text-slate-500 mb-1">
+                  FULL NAME / SUPER ADMIN
+                </label>
+                <div className="relative">
+                  <User className="absolute left-3.5 top-3.5 w-4 h-4 text-slate-400" />
+                  <input
+                    id="auth-full-name"
+                    type="text"
+                    required
+                    disabled={loading}
+                    placeholder="Amina Mohamedi"
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    className="w-full pl-10 pr-4 py-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm focus:outline-none focus:border-[#0d6b43] disabled:opacity-60"
+                  />
+                </div>
               </div>
-            </div>
+              <div>
+                <label htmlFor="auth-business-name" className="block text-xs font-semibold text-slate-500 mb-1">
+                  BUSINESS NAME
+                </label>
+                <div className="relative">
+                  <Building2 className="absolute left-3.5 top-3.5 w-4 h-4 text-slate-400" />
+                  <input
+                    id="auth-business-name"
+                    type="text"
+                    disabled={loading}
+                    placeholder="e.g. Milecare Mart Dar es Salaam"
+                    value={businessName}
+                    onChange={(e) => setBusinessName(e.target.value)}
+                    className="w-full pl-10 pr-4 py-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm focus:outline-none focus:border-[#0d6b43] disabled:opacity-60"
+                  />
+                </div>
+              </div>
+            </>
           )}
 
           <div>

@@ -201,3 +201,15 @@ export interface DiscountPolicy {
   requireReasonAbovePercent: number;
 }
 
+export interface StockHistoryEntry {
+  id: string;
+  tenantId: string;
+  branchId: string;
+  productId: string;
+  previousStock: number;
+  newStock: number;
+  delta: number;
+  reason: 'sale' | 'restock' | 'csv_import' | 'manual_edit' | 'initial';
+  createdAt: string;
+}
+

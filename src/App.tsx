@@ -16,7 +16,8 @@ import {
   DiscountRequest,
   PromoCode,
   DiscountPolicy,
-  Language 
+  Language,
+  StockHistoryEntry,
 } from './types';
 import {
   AuthenticatedUser,
@@ -27,9 +28,11 @@ import {
 import { isSupabaseConfigured } from './services/supabaseClient';
 import { pullWorkspaceFromSupabase } from './services/supabaseSync';
 import { resolveProtectedRouteState } from './utils/authValidation';
+import { resolveLandingTabForRole } from './utils/staffAuthBackend';
 import { 
   getTenants, 
   getCurrentTenant, 
+  setCurrentTenant,
   saveTenant, 
   getBranches, 
   saveBranch,
@@ -38,12 +41,14 @@ import {
   saveProduct, 
   saveProductsBulk,
   deleteProduct, 
+  getStockHistory,
   getOrders, 
   saveOrder, 
   getCustomers, 
   saveCustomer, 
   getEmployees, 
   saveEmployee, 
+  deleteEmployee,
   getExpenses, 
   saveExpense,
   getDiscountRequests,
@@ -112,6 +117,7 @@ export default function App() {
   const [currentBranchId, setCurrentBranchId] = useState<string>('all');
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
+  const [stockHistory, setStockHistory] = useState<StockHistoryEntry[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [employees, setEmployees] = useState<Employee[]>([]);
@@ -173,6 +179,7 @@ export default function App() {
     setBranches(getBranches(curr.id));
     setUsers(getUsers(curr.id));
     setProducts(getProducts(curr.id));
+    setStockHistory(getStockHistory(curr.id));
     setOrders(getOrders(curr.id));
     setCustomers(getCustomers(curr.id));
     setEmployees(getEmployees(curr.id));
@@ -201,6 +208,7 @@ export default function App() {
 
     setUsers(getUsers(curr.id));
     setProducts(getProducts(curr.id));
+    setStockHistory(getStockHistory(curr.id));
     setOrders(getOrders(curr.id));
     setCustomers(getCustomers(curr.id));
     setEmployees(getEmployees(curr.id));
@@ -257,16 +265,33 @@ export default function App() {
       }
     };
 
-    const applyAuthenticatedRoute = (preferredTab?: string, pathname = initialPathname) => {
+    const applyAuthenticatedRoute = (
+      preferredTab?: string,
+      pathname = initialPathname,
+      userForGuard?: AuthenticatedUser | null
+    ) => {
       if (typeof window === 'undefined') return;
       const routeState = resolveProtectedRouteState({
         pathname,
         isAuthenticated: true,
         activeTab: preferredTab,
       });
-      setActiveTab(routeState.resolvedTab);
-      if (routeState.redirectPath) {
-        window.history.replaceState(null, '', routeState.redirectPath);
+      let targetTab = routeState.resolvedTab;
+      if (
+        userForGuard &&
+        userForGuard.accountType === 'staff' &&
+        Array.isArray(userForGuard.permissions) &&
+        userForGuard.permissions.length > 0 &&
+        !userForGuard.permissions.includes(targetTab)
+      ) {
+        targetTab = resolveLandingTabForRole(
+          userForGuard.canonicalRole || userForGuard.role,
+          userForGuard.permissions
+        );
+      }
+      setActiveTab(targetTab);
+      if (routeState.redirectPath || targetTab !== routeState.resolvedTab) {
+        window.history.replaceState(null, '', `/${targetTab}`);
       }
     };
 
@@ -285,7 +310,15 @@ export default function App() {
           setAuthUser(sessionUser);
           setIsAuthenticated(true);
           setAuthNotice(null);
-          applyAuthenticatedRoute();
+          if (sessionUser.businessId) {
+            setCurrentTenant(sessionUser.businessId);
+            refreshWorkspace();
+          }
+          const landingTab = resolveLandingTabForRole(
+            sessionUser.canonicalRole || sessionUser.role,
+            sessionUser.permissions
+          );
+          applyAuthenticatedRoute(landingTab, initialPathname, sessionUser);
           const synced = await pullWorkspaceFromSupabase();
           if (active && synced.ok && synced.counts.tenants > 0) {
             refreshWorkspace();
@@ -312,8 +345,16 @@ export default function App() {
         setAuthUser(nextUser);
         setIsAuthenticated(true);
         setAuthNotice(null);
+        if (nextUser.businessId) {
+          setCurrentTenant(nextUser.businessId);
+          refreshWorkspace();
+        }
         if (event === 'SIGNED_IN') {
-          applyAuthenticatedRoute();
+          const landingTab = resolveLandingTabForRole(
+            nextUser.canonicalRole || nextUser.role,
+            nextUser.permissions
+          );
+          applyAuthenticatedRoute(landingTab, '/', nextUser);
           pullWorkspaceFromSupabase()
             .then((res) => {
               if (active && res.ok && res.counts.tenants > 0) {
@@ -393,6 +434,7 @@ export default function App() {
 
     setUsers(getUsers(curr.id));
     setProducts(getProducts(curr.id));
+    setStockHistory(getStockHistory(curr.id));
     setOrders(getOrders(curr.id));
     setCustomers(getCustomers(curr.id));
     setEmployees(getEmployees(curr.id));
@@ -420,6 +462,7 @@ export default function App() {
     const existing = products.find((p) => p.id === product.id);
     saveProduct(product);
     setProducts(getProducts(currentTenant.id));
+    setStockHistory(getStockHistory(currentTenant.id));
 
     const operation = !existing
       ? 'create'
@@ -447,6 +490,7 @@ export default function App() {
     const existingMap = new Map(products.map((p) => [p.id, p]));
     saveProductsBulk(batch);
     setProducts(getProducts(currentTenant.id));
+    setStockHistory(getStockHistory(currentTenant.id));
 
     Promise.all(
       batch.map((product) => {
@@ -506,6 +550,7 @@ export default function App() {
     saveOrder(order);
     setOrders(getOrders(currentTenant.id));
     setProducts(getProducts(currentTenant.id));
+    setStockHistory(getStockHistory(currentTenant.id));
 
     const saleQueueRecord = createSaleSyncRecord(order);
     enqueueSyncItem(saleQueueRecord, { simulateOffline })
@@ -519,6 +564,7 @@ export default function App() {
       if (prod) {
         saveProduct({ ...prod, stock: item.payload.newStock });
         setProducts(getProducts(currentTenant.id));
+        setStockHistory(getStockHistory(currentTenant.id));
       }
     }
     await enqueueSyncItem(item, { simulateOffline });
@@ -549,6 +595,11 @@ export default function App() {
     }
   };
 
+  const handleDeleteEmployee = (employeeId: string) => {
+    deleteEmployee(employeeId);
+    setEmployees(getEmployees(currentTenant.id));
+  };
+
   const handleSaveExpense = (expense: Expense) => {
     saveExpense(expense);
     setExpenses(getExpenses(currentTenant.id));
@@ -576,14 +627,27 @@ export default function App() {
   };
 
   const handleTabNavigate = useCallback((nextTab: string) => {
-    setActiveTab(nextTab);
+    let resolvedTab = nextTab;
+    if (
+      authUser &&
+      authUser.accountType === 'staff' &&
+      Array.isArray(authUser.permissions) &&
+      authUser.permissions.length > 0 &&
+      !authUser.permissions.includes(nextTab)
+    ) {
+      resolvedTab = resolveLandingTabForRole(
+        authUser.canonicalRole || authUser.role,
+        authUser.permissions
+      );
+    }
+    setActiveTab(resolvedTab);
     if (typeof window !== 'undefined' && isAuthenticated) {
-      const targetPath = `/${nextTab}`;
+      const targetPath = `/${resolvedTab}`;
       if (window.location.pathname !== targetPath) {
         window.history.replaceState(null, '', targetPath);
       }
     }
-  }, [isAuthenticated]);
+  }, [isAuthenticated, authUser]);
 
   if (isAuthChecking) {
     return (
@@ -607,12 +671,13 @@ export default function App() {
           setAuthUser(user);
           setIsAuthenticated(true);
           setAuthNotice(null);
-          let defaultTab = 'dashboard';
-          if (user.role.toLowerCase().includes('cashier') && user.permissions.includes('pos')) {
-            defaultTab = 'pos';
-          } else if (user.role.toLowerCase().includes('keeper') && user.permissions.includes('inventory')) {
-            defaultTab = 'inventory';
+          if (user.businessId) {
+            setCurrentTenant(user.businessId);
+            refreshWorkspace();
           }
+          const defaultTab =
+            user.defaultRoute ||
+            resolveLandingTabForRole(user.canonicalRole || user.role, user.permissions);
           setActiveTab(defaultTab);
           if (typeof window !== 'undefined') {
             window.history.replaceState(null, '', `/${defaultTab}`);
@@ -765,7 +830,10 @@ export default function App() {
           {activeTab === 'inventory' && (
             <InventoryModule
               tenant={currentTenant}
+              branches={branches}
               products={products}
+              orders={orders}
+              stockHistory={stockHistory}
               currentBranchId={currentBranchId}
               language={language}
               onSaveProduct={handleSaveProduct}
@@ -789,11 +857,13 @@ export default function App() {
               branches={branches}
               employees={employees}
               language={language}
+              currentUserId={authUser.id}
               currentUserName={authUser.name}
               currentUserRole={authUser.role}
               currentUserAccountType={authUser.accountType}
               accentHex={activeAccentHex}
               onSaveEmployee={handleSaveEmployee}
+              onDeleteEmployee={handleDeleteEmployee}
             />
           )}
 

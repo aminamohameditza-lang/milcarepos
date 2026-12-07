@@ -88,205 +88,33 @@ Respond in ${language === 'sw' ? 'Swahili (Kiswahili)' : 'English'}. Be concise,
     }
   });
 
-  app.post('/api/admin/create-staff', async (req: Request, res: Response) => {
-    const authHeader = req.headers.authorization || (req.headers['authorization'] as string | undefined);
-    const jwt = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
-
-    const body = (req.body || {}) as {
-      tenantId?: string;
-      businessId?: string;
-      branchId?: string;
-      name?: string;
-      fullName?: string;
-      email?: string;
-      password?: string;
-      phone?: string;
-      position?: string;
-      role?: string;
-      salary?: number;
-      status?: string;
-      accountStatus?: string;
-      duties?: string[];
-      customDuties?: string[];
-      assignedBy?: string;
-    };
-
-    const name = (body.fullName || body.name || '').trim();
-    const email = (body.email || '').trim().toLowerCase();
-    const password = body.password || 'SecurePass123!';
-    const staffRole = (body.role || body.position || 'Cashier').trim();
-    const phone = (body.phone || '').trim();
-    const salary = Number(body.salary) || 500000;
-    const status = (body.accountStatus || body.status || 'active').trim();
-    const duties = Array.isArray(body.duties) ? body.duties : [];
-    const customDuties = Array.isArray(body.customDuties) ? body.customDuties : [];
-    const branchId = (body.branchId || 'b-1').trim();
-    const assignedBy = (body.assignedBy || 'Super Administrator').trim();
-
-    if (!name || !email || !password) {
-      res.status(400).json({ ok: false, error: 'Name, email, and password are required.' });
-      return;
-    }
-
-    if (password.length < 6) {
-      res.status(400).json({ ok: false, error: 'Password must be at least 6 characters.' });
-      return;
-    }
-
-    const supabaseUrl = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || 'https://inbpqtepkhifirknvptj.supabase.co';
-    const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY || '';
-
-    let businessId = (body.businessId || body.tenantId || 't-1').trim();
-
-    try {
-      let authUserId = `staff-${Date.now()}`;
-      if (serviceRoleKey) {
-        const { createClient } = await import('@supabase/supabase-js');
-        const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey, {
-          auth: { persistSession: false, autoRefreshToken: false }
-        });
-
-        // 1. If JWT is provided, verify caller identity and Super Administrator role
-        if (jwt) {
-          const { data: { user: callerUser }, error: userError } = await supabaseAdmin.auth.getUser(jwt);
-          if (userError || !callerUser) {
-            res.status(401).json({ ok: false, error: 'Unauthorized: Invalid or expired session token.' });
-            return;
-          }
-
-          const callerEmail = (callerUser.email || '').toLowerCase().trim();
-          const { data: callerProfile } = await supabaseAdmin
-            .from('profiles')
-            .select('*')
-            .eq('id', callerUser.id)
-            .maybeSingle();
-
-          const { data: callerBusiness } = await supabaseAdmin
-            .from('businesses')
-            .select('*')
-            .eq('owner_id', callerUser.id)
-            .maybeSingle();
-
-          const { data: callerTenant } = await supabaseAdmin
-            .from('tenants')
-            .select('*')
-            .or(`owner_user_id.eq.${callerUser.id},email.eq.${callerUser.email}`)
-            .maybeSingle();
-
-          const callerRole = (
-            callerProfile?.role_id ||
-            callerProfile?.role ||
-            callerUser.app_metadata?.role ||
-            callerUser.user_metadata?.role ||
-            ''
-          ).toLowerCase();
-
-          const isSuperAdmin =
-            callerEmail === 'admin@milecarepos.com' ||
-            callerRole.includes('super') ||
-            callerRole.includes('admin') ||
-            callerRole.includes('owner') ||
-            Boolean(callerBusiness) ||
-            Boolean(callerTenant);
-
-          if (!isSuperAdmin) {
-            res.status(403).json({ ok: false, error: 'Forbidden: Only authorized Super Administrators can create staff accounts.' });
-            return;
-          }
-
-          // Associate with requester's verified business_id
-          if (callerProfile?.business_id) businessId = callerProfile.business_id;
-          else if (callerBusiness?.id) businessId = callerBusiness.id;
-          else if (callerTenant?.id) businessId = callerTenant.id;
-          else if (callerUser.app_metadata?.business_id) businessId = callerUser.app_metadata.business_id;
-        }
-
-        // 2. Create staff account in Supabase Authentication
-        const { data: authData, error: authError } = await supabaseAdmin.auth.admin.createUser({
-          email,
-          password,
-          email_confirm: true,
-          user_metadata: { full_name: name, role: staffRole },
-          app_metadata: { role: staffRole, business_id: businessId }
-        });
-
-        if (authError || !authData?.user) {
-          res.status(400).json({ ok: false, error: authError?.message || 'Failed to create user in Supabase Authentication.' });
-          return;
-        }
-
-        authUserId = authData.user.id;
-
-        // 3. Associate newly created user with requester's business_id in the profiles table
-        const { error: profileError } = await supabaseAdmin.from('profiles').upsert({
-          id: authUserId,
-          full_name: name,
-          email,
-          phone,
-          business_id: businessId,
-          role_id: staffRole,
-          account_status: status,
-          created_at: new Date().toISOString(),
-        });
-
-        if (profileError) {
-          console.error('Failed to create profile. Rolling back user:', profileError);
-          await supabaseAdmin.auth.admin.deleteUser(authUserId).catch(() => {});
-          res.status(500).json({ ok: false, error: `Failed to insert into profiles table: ${profileError.message}. User creation rolled back.` });
-          return;
-        }
-
-        // 4. Sync to employees and tenant_users tables
-        try {
-          await supabaseAdmin.from('employees').upsert({
-            id: authUserId,
-            tenant_id: businessId,
-            branch_id: branchId,
-            name,
-            email,
-            phone,
-            position: staffRole,
-            salary,
-            status,
-            joined_date: new Date().toISOString().split('T')[0],
-            duties: JSON.stringify(duties),
-            custom_duties: JSON.stringify(customDuties),
-            assigned_by: assignedBy,
-            duties_updated_at: new Date().toISOString(),
+  const mountVercelHandler =
+    (
+      loadHandler: () => Promise<{
+        default: (req: any, res: any) => Promise<unknown> | unknown;
+      }>
+    ) =>
+    async (req: Request, res: Response) => {
+      try {
+        const mod = await loadHandler();
+        await mod.default(req, res);
+      } catch (err) {
+        console.error('Staff API route error:', err);
+        if (!res.headersSent) {
+          res.status(500).json({
+            ok: false,
+            error: err instanceof Error ? err.message : 'Internal server error.',
           });
-
-          await supabaseAdmin.from('tenant_users').upsert({
-            id: authUserId,
-            tenant_id: businessId,
-            auth_user_id: authUserId,
-            name,
-            email,
-            role: staffRole,
-            branch_id: branchId,
-          });
-        } catch (syncErr) {
-          console.warn('Optional tables sync notice in server.ts:', syncErr);
         }
       }
+    };
 
-      res.status(200).json({
-        ok: true,
-        userId: authUserId,
-        user: {
-          id: authUserId,
-          email,
-          full_name: name,
-          role: staffRole,
-          business_id: businessId,
-          account_status: status,
-        },
-        message: `Successfully created real Supabase Auth user for ${name} and associated with business ${businessId} in profiles.`
-      });
-    } catch (err) {
-      console.error('Server staff creation error:', err);
-      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Internal server error.' });
-    }
-  });
+  app.all('/api/staff/create', mountVercelHandler(() => import('./api/staff/create.ts')));
+  app.all('/api/staff/update', mountVercelHandler(() => import('./api/staff/update.ts')));
+  app.all('/api/staff/deactivate', mountVercelHandler(() => import('./api/staff/deactivate.ts')));
+  app.all('/api/staff/reset-password', mountVercelHandler(() => import('./api/staff/reset-password.ts')));
+  app.all('/api/staff/delete', mountVercelHandler(() => import('./api/staff/delete.ts')));
+  app.all('/api/admin/create-staff', mountVercelHandler(() => import('./api/staff/create.ts')));
 
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
