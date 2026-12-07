@@ -36,6 +36,7 @@ import {
   saveTenant, 
   getBranches, 
   saveBranch,
+  deleteBranch,
   getUsers, 
   getProducts, 
   saveProduct, 
@@ -541,10 +542,6 @@ export default function App() {
     }
   };
 
-  const handleSaveBranch = (branch: Branch) => {
-    saveBranch(branch);
-    setBranches(getBranches(currentTenant.id));
-  };
 
   const handleSaveOrder = (order: Order) => {
     saveOrder(order);
@@ -598,6 +595,16 @@ export default function App() {
   const handleDeleteEmployee = (employeeId: string) => {
     deleteEmployee(employeeId);
     setEmployees(getEmployees(currentTenant.id));
+  };
+
+  const handleSaveBranch = (branch: Branch) => {
+    saveBranch(branch);
+    setBranches(getBranches(currentTenant.id));
+  };
+
+  const handleDeleteBranch = (branchId: string) => {
+    deleteBranch(branchId);
+    setBranches(getBranches(currentTenant.id));
   };
 
   const handleSaveExpense = (expense: Expense) => {
@@ -848,6 +855,7 @@ export default function App() {
               branches={branches}
               language={language}
               onSaveBranch={handleSaveBranch}
+              onDeleteBranch={handleDeleteBranch}
             />
           )}
 

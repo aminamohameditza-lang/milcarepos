@@ -148,6 +148,7 @@ export interface BranchRow {
   location: string;
   manager_name: string;
   phone: string;
+  is_headquarters?: boolean | null;
 }
 
 export function mapBranchToRow(branch: Branch): BranchRow {
@@ -158,6 +159,7 @@ export function mapBranchToRow(branch: Branch): BranchRow {
     location: branch.location,
     manager_name: branch.managerName,
     phone: branch.phone,
+    is_headquarters: Boolean(branch.isHeadquarters),
   };
 }
 
@@ -169,6 +171,7 @@ export function mapRowToBranch(row: BranchRow): Branch {
     location: row.location || '',
     managerName: row.manager_name || '',
     phone: row.phone || '',
+    isHeadquarters: Boolean(row.is_headquarters),
   };
 }
 

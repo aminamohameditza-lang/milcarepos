@@ -29,6 +29,7 @@ export interface Branch {
   location: string;
   managerName: string;
   phone: string;
+  isHeadquarters?: boolean;
 }
 
 export interface UserProfile {

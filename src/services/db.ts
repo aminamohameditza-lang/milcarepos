@@ -28,6 +28,7 @@ import {
   syncPromoCodeToSupabase,
   syncDiscountPolicyToSupabase,
 } from './supabaseSync';
+import { deleteBranchInSupabase } from './supabaseSync';
 
 const STORAGE_KEYS = {
   TENANTS: 'bizvanguard_tenants',
@@ -82,9 +83,9 @@ export function seedInitialData() {
     localStorage.setItem(STORAGE_KEYS.CURRENT_TENANT, JSON.stringify(defaultTenants[0]));
 
     const defaultBranches: Branch[] = [
-      { id: 'b-1', tenantId: 't-1', name: 'Kariakoo Main Branch', location: 'Kariakoo, Dar es Salaam', managerName: 'Juma Ally', phone: '+255 713 111 222' },
-      { id: 'b-2', tenantId: 't-1', name: 'Mbezi Beach Branch', location: 'Mbezi, Dar es Salaam', managerName: 'Aisha Rashid', phone: '+255 714 333 444' },
-      { id: 'b-3', tenantId: 't-2', name: 'Nairobi CBD Branch', location: 'CBD, Nairobi', managerName: 'Brian Kiprop', phone: '+254 722 555 666' }
+      { id: 'b-1', tenantId: 't-1', name: 'Kariakoo Main Branch', location: 'Kariakoo, Dar es Salaam', managerName: 'Juma Ally', phone: '+255 713 111 222', isHeadquarters: true },
+      { id: 'b-2', tenantId: 't-1', name: 'Mbezi Beach Branch', location: 'Mbezi, Dar es Salaam', managerName: 'Aisha Rashid', phone: '+255 714 333 444', isHeadquarters: false },
+      { id: 'b-3', tenantId: 't-2', name: 'Nairobi CBD Branch', location: 'CBD, Nairobi', managerName: 'Brian Kiprop', phone: '+254 722 555 666', isHeadquarters: true }
     ];
     localStorage.setItem(STORAGE_KEYS.BRANCHES, JSON.stringify(defaultBranches));
 
@@ -248,7 +249,10 @@ export function getBranches(tenantId: string): Branch[] {
 }
 
 export function saveBranch(branch: Branch) {
-  const all: Branch[] = JSON.parse(localStorage.getItem(STORAGE_KEYS.BRANCHES) || '[]');
+  let all: Branch[] = JSON.parse(localStorage.getItem(STORAGE_KEYS.BRANCHES) || '[]');
+  if (branch.isHeadquarters) {
+    all = all.map((b) => (b.tenantId === branch.tenantId ? { ...b, isHeadquarters: b.id === branch.id } : b));
+  }
   const idx = all.findIndex(b => b.id === branch.id);
   if (idx >= 0) {
     all[idx] = branch;
@@ -257,6 +261,12 @@ export function saveBranch(branch: Branch) {
   }
   localStorage.setItem(STORAGE_KEYS.BRANCHES, JSON.stringify(all));
   syncBranchToSupabase(branch).catch(() => undefined);
+}
+
+export function deleteBranch(branchId: string) {
+  const all: Branch[] = JSON.parse(localStorage.getItem(STORAGE_KEYS.BRANCHES) || '[]');
+  const next = all.filter(b => b.id !== branchId);
+  localStorage.setItem(STORAGE_KEYS.BRANCHES, JSON.stringify(next));
 }
 
 export function getUsers(tenantId: string): UserProfile[] {

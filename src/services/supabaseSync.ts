@@ -151,6 +151,17 @@ export async function syncBranchToSupabase(branch: Branch): Promise<boolean> {
   }
 }
 
+export async function deleteBranchInSupabase(branchId: string): Promise<boolean> {
+  const client = getSupabaseClient();
+  if (!client) return false;
+  try {
+    const { error } = await client.from('branches').delete().eq('id', branchId);
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
 export async function syncProductToSupabase(
   product: Product,
   resolveBlob?: (photoId: string) => Promise<Blob | null>
