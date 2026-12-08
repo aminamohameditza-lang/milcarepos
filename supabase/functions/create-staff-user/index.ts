@@ -197,6 +197,55 @@ async function syncUserPermissions(
   }
 }
 
+function decodeBase64UrlUtf8(segment: string): string {
+  const normalized = segment.replace(/-/g, '+').replace(/_/g, '/');
+  const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4);
+  const binary = atob(padded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+function inspectJwtMeta(jwt: string, expectedSupabaseUrl: string) {
+  let expectedHost: string | null = null;
+  try {
+    expectedHost = new URL(expectedSupabaseUrl).host.toLowerCase();
+  } catch {
+    expectedHost = null;
+  }
+  const parts = jwt.trim().split('.');
+  if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
+    return { wellFormed: false, alg: null as string | null, issHost: null as string | null, expectedHost, issuerMismatch: false, isExpired: false };
+  }
+  try {
+    const header = JSON.parse(decodeBase64UrlUtf8(parts[0])) as Record<string, unknown>;
+    const payload = JSON.parse(decodeBase64UrlUtf8(parts[1])) as Record<string, unknown>;
+    let issHost: string | null = null;
+    if (typeof payload.iss === 'string') {
+      try {
+        issHost = new URL(payload.iss).host.toLowerCase();
+      } catch {
+        issHost = null;
+      }
+    }
+    const expSec = typeof payload.exp === 'number' && Number.isFinite(payload.exp) ? payload.exp : null;
+    const isExpired = expSec !== null && expSec * 1000 <= Date.now();
+    const issuerMismatch = Boolean(issHost && expectedHost && issHost !== expectedHost);
+    return {
+      wellFormed: true,
+      alg: typeof header.alg === 'string' ? header.alg : null,
+      issHost,
+      expectedHost,
+      issuerMismatch,
+      isExpired,
+    };
+  } catch {
+    return { wellFormed: false, alg: null as string | null, issHost: null as string | null, expectedHost, issuerMismatch: false, isExpired: false };
+  }
+}
+
 serve(async (req: Request) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
@@ -210,7 +259,15 @@ serve(async (req: Request) => {
   }
 
   try {
-    const supabaseUrl = (Deno.env.get('SUPABASE_URL') || '').trim().replace(/\/+$/, '');
+    const rawSupabaseUrl = (Deno.env.get('SUPABASE_URL') || '').trim().replace(/\/+$/, '');
+    let supabaseUrl = rawSupabaseUrl;
+    if (supabaseUrl) {
+      try {
+        supabaseUrl = new URL(supabaseUrl).origin;
+      } catch {
+        // retain as-is
+      }
+    }
     const serviceRoleKey = (
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ||
       Deno.env.get('SUPABASE_SECRET_KEY') ||
@@ -253,27 +310,114 @@ serve(async (req: Request) => {
       );
     }
 
+    const tokenMeta = inspectJwtMeta(jwt, supabaseUrl);
+    if (!tokenMeta.wellFormed) {
+      return new Response(
+        JSON.stringify({
+          ok: false,
+          code: 'invalid_token',
+          error: 'Unauthorized: Malformed Supabase access token. Please sign out and sign in again.',
+        }),
+        { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
+    if (tokenMeta.issuerMismatch) {
+      return new Response(
+        JSON.stringify({
+          ok: false,
+          code: 'project_mismatch',
+          error: `Unauthorized: Access token was issued by '${tokenMeta.issHost}' instead of '${tokenMeta.expectedHost}'. Please sign out and sign in again.`,
+        }),
+        { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
+    if (tokenMeta.isExpired) {
+      return new Response(
+        JSON.stringify({
+          ok: false,
+          code: 'token_expired',
+          error: 'Unauthorized: Expired Supabase access token.',
+        }),
+        { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
+
     // Create Supabase admin client with service_role key (strictly no session persistence)
     const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey, {
       auth: { persistSession: false, autoRefreshToken: false },
     });
 
     const {
-      data: { user: callerUser },
+      data: { user: directUser },
       error: userAuthError,
     } = await supabaseAdmin.auth.getUser(jwt);
 
+    let callerUser = directUser;
+
     if (userAuthError || !callerUser) {
       const msg = (userAuthError?.message || '').trim();
-      const isExpired = msg.toLowerCase().includes('expired');
-      return new Response(
-        JSON.stringify({
-          ok: false,
-          code: isExpired ? 'token_expired' : 'invalid_token',
-          error: 'Unauthorized: Invalid or expired Supabase access token.',
-        }),
-        { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      );
+      const lowerMsg = msg.toLowerCase();
+      const rawCode = ((userAuthError as { code?: string } | null)?.code || '').trim().toLowerCase();
+
+      if (
+        rawCode === 'session_not_found' ||
+        lowerMsg.includes('session_not_found') ||
+        lowerMsg.includes('session from session_id claim') ||
+        lowerMsg.includes('auth session missing')
+      ) {
+        return new Response(
+          JSON.stringify({
+            ok: false,
+            code: 'session_not_found',
+            error: 'Your Supabase login session is no longer active on the server. Please sign out and sign in again.',
+          }),
+          { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+
+      if (lowerMsg.includes('expired')) {
+        return new Response(
+          JSON.stringify({
+            ok: false,
+            code: 'token_expired',
+            error: 'Unauthorized: Expired Supabase access token.',
+          }),
+          { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+
+      // Fallback for asymmetric ES256/RS256 tokens using cryptographic JWKS verification + admin lookup
+      if (
+        tokenMeta.alg &&
+        !tokenMeta.alg.toUpperCase().startsWith('HS') &&
+        typeof (supabaseAdmin.auth as unknown as { getClaims?: unknown }).getClaims === 'function'
+      ) {
+        const claimsRes = await (
+          supabaseAdmin.auth as unknown as {
+            getClaims: (token: string) => Promise<{ data?: { claims?: Record<string, unknown> }; error?: { message?: string } }>;
+          }
+        ).getClaims(jwt);
+        const claims = claimsRes?.data?.claims;
+        const sub = typeof claims?.sub === 'string' ? claims.sub : '';
+        const roleClaim = typeof claims?.role === 'string' ? claims.role : '';
+        if (!claimsRes?.error && isValidUuid(sub) && roleClaim === 'authenticated') {
+          const adminUserRes = await supabaseAdmin.auth.admin.getUserById(sub);
+          if (!adminUserRes.error && adminUserRes.data?.user) {
+            callerUser = adminUserRes.data.user;
+          }
+        }
+      }
+
+      if (!callerUser) {
+        return new Response(
+          JSON.stringify({
+            ok: false,
+            code: 'invalid_token',
+            error: msg ? `Unauthorized: ${msg}` : 'Unauthorized: Invalid or expired Supabase access token.',
+          }),
+          { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
     }
 
     // 2. Verify caller is an active Super Administrator via database records & app_metadata

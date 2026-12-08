@@ -3,8 +3,11 @@ import {
   getServerSupabaseConfig,
   createSupabaseAdminClient,
   inspectKeyType,
+  extractBearerToken,
+  verifyAccessTokenWithSupabaseAdmin,
   prepareStaffApiHeaders,
 } from '../_lib/supabaseAdmin.ts';
+import { inspectJwtTokenMeta } from '../../src/utils/staffAuthBackend.ts';
 
 export interface DiagnosticResult {
   ok: boolean;
@@ -18,6 +21,7 @@ export interface DiagnosticResult {
     supabaseUrlProtocol: string | null;
     supabaseUrlPath?: string | null;
     urlSource: string | null;
+    frontendUrlHost?: string | null;
     serviceRoleKeyConfigured: boolean;
     serviceRoleKeySource: string | null;
     serviceRoleKeyLength: number;
@@ -41,6 +45,21 @@ export interface DiagnosticResult {
     sampleUserCount: number | null;
     error: string | null;
     errorCode: string | null;
+    jwksReachable?: boolean;
+    jwksKeyCount?: number;
+    callerTokenCheck?: {
+      tokenProvided: boolean;
+      wellFormed?: boolean;
+      alg?: string | null;
+      issHost?: string | null;
+      issuerMismatch?: boolean;
+      isExpired?: boolean;
+      expiresInSec?: number | null;
+      verified?: boolean;
+      verificationMethod?: string;
+      errorCode?: string | null;
+      error?: string | null;
+    };
   };
   databaseTablesPing: {
     attempted: boolean;
@@ -107,6 +126,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     ''
   ).trim();
 
+  const rawFrontendUrl = (process.env.VITE_SUPABASE_URL || '').trim();
+  let frontendUrlHost: string | null = null;
+  if (rawFrontendUrl) {
+    try {
+      frontendUrlHost = new URL(rawFrontendUrl.replace(/^["'\s]+|["'\s]+$/g, '')).host;
+    } catch {
+      frontendUrlHost = 'invalid-url';
+    }
+  }
+
   const diagnostic: DiagnosticResult = {
     ok: false,
     timestamp: new Date().toISOString(),
@@ -119,6 +148,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       supabaseUrlProtocol: urlProtocol,
       supabaseUrlPath: urlPath,
       urlSource: cfg.ok ? cfg.urlSource : (rawUrl ? 'unparsed' : null),
+      frontendUrlHost,
       serviceRoleKeyConfigured: cfg.ok ? Boolean(cfg.serviceRoleKey) : false,
       serviceRoleKeySource: cfg.ok ? cfg.keySource : (rawKey ? 'unparsed' : null),
       serviceRoleKeyLength: keyMeta.length,
@@ -166,6 +196,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const timeoutId = setTimeout(() => controller.abort(), 6000);
       const pingRes = await fetch(`${cfg.supabaseUrl}/auth/v1/health`, {
         method: 'GET',
+        headers: {
+          apikey: cfg.serviceRoleKey,
+        },
         signal: controller.signal,
       });
       clearTimeout(timeoutId);
@@ -192,12 +225,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const authStart = Date.now();
 
       try {
-        console.log('[DEBUG PING] supabaseUrl:', cfg.supabaseUrl, 'keyPrefix:', cfg.serviceRoleKey.slice(0, 10));
         const { data, error } = await supabaseAdmin.auth.admin.listUsers({
           page: 1,
           perPage: 1,
         });
-        console.log('[DEBUG PING] listUsers error:', error);
         diagnostic.supabaseAdminAuthPing.latencyMs = Date.now() - authStart;
 
         if (error) {
@@ -209,6 +240,51 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           diagnostic.supabaseAdminAuthPing.ok = true;
           diagnostic.supabaseAdminAuthPing.status = 200;
           diagnostic.supabaseAdminAuthPing.sampleUserCount = data?.users ? data.users.length : 0;
+        }
+
+        try {
+          const jwksRes = await fetch(`${cfg.supabaseUrl}/auth/v1/.well-known/jwks.json`, {
+            method: 'GET',
+          });
+          if (jwksRes.ok) {
+            const jwksJson = (await jwksRes.json().catch(() => ({}))) as { keys?: unknown[] };
+            diagnostic.supabaseAdminAuthPing.jwksReachable = true;
+            diagnostic.supabaseAdminAuthPing.jwksKeyCount = Array.isArray(jwksJson.keys)
+              ? jwksJson.keys.length
+              : 0;
+          } else {
+            diagnostic.supabaseAdminAuthPing.jwksReachable = false;
+          }
+        } catch {
+          diagnostic.supabaseAdminAuthPing.jwksReachable = false;
+        }
+
+        // Optional caller token verification probe when Authorization header is passed
+        const callerJwt = extractBearerToken(req.headers);
+        if (callerJwt) {
+          const meta = inspectJwtTokenMeta(callerJwt, cfg.supabaseUrl);
+          const verifyRes = await verifyAccessTokenWithSupabaseAdmin(
+            supabaseAdmin,
+            callerJwt,
+            cfg.supabaseUrl
+          );
+          diagnostic.supabaseAdminAuthPing.callerTokenCheck = {
+            tokenProvided: true,
+            wellFormed: meta.wellFormed,
+            alg: meta.alg,
+            issHost: meta.issHost,
+            issuerMismatch: meta.issuerMismatch,
+            isExpired: meta.isExpired,
+            expiresInSec: meta.expiresInSec,
+            verified: verifyRes.ok,
+            verificationMethod: verifyRes.ok ? verifyRes.method : undefined,
+            errorCode: verifyRes.ok ? null : verifyRes.code,
+            error: verifyRes.ok ? null : verifyRes.error,
+          };
+        } else {
+          diagnostic.supabaseAdminAuthPing.callerTokenCheck = {
+            tokenProvided: false,
+          };
         }
       } catch (authErr) {
         diagnostic.supabaseAdminAuthPing.latencyMs = Date.now() - authStart;

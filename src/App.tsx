@@ -885,6 +885,7 @@ export default function App() {
               accentHex={activeAccentHex}
               onSaveEmployee={handleSaveEmployee}
               onDeleteEmployee={handleDeleteEmployee}
+              onRequireReauth={handleLogout}
             />
           )}
 

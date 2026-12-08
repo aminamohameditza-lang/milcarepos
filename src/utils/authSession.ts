@@ -150,6 +150,7 @@ export async function resolveValidAccessToken(
     };
   }
 
+  let refreshErrorMessage = '';
   try {
     const refreshed = await adapter.refreshSession();
     const refreshedToken = (refreshed?.accessToken || '').trim();
@@ -160,8 +161,8 @@ export async function resolveValidAccessToken(
         refreshed: true,
       };
     }
-  } catch {
-    // Fall through cleanly
+  } catch (err) {
+    refreshErrorMessage = err instanceof Error ? err.message : '';
   }
 
   // If JWT wasn't strictly expired (only within buffer), still avoid failing when refresh transiently failed
@@ -180,7 +181,9 @@ export async function resolveValidAccessToken(
     ok: false,
     refreshed: false,
     requiresReauth: true,
-    error: 'Your administrator session token is missing or expired. Please sign in again.',
+    error: refreshErrorMessage
+      ? `Your administrator session could not be refreshed (${refreshErrorMessage}). Please sign in again.`
+      : 'Your administrator session token is missing or expired. Please sign in again.',
   };
 }
 

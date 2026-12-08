@@ -244,3 +244,173 @@ test('debug handler /api/staff/debug returns safe diagnostic output without leak
   assert.equal(serialized.includes('sb_secret_'), false);
 });
 
+function makeTestJwt(
+  payload: Record<string, unknown>,
+  header: Record<string, unknown> = { alg: 'ES256', typ: 'JWT', kid: 'kid-1' }
+): string {
+  const h = Buffer.from(JSON.stringify(header)).toString('base64url');
+  const p = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  return `${h}.${p}.fakesig`;
+}
+
+test('inspectJwtTokenMeta accurately detects well-formed ES256 JWTs, issuer mismatches, and expired tokens', async () => {
+  const { inspectJwtTokenMeta, sanitizeAuthVerificationDetail } = await import('./staffAuthBackend.ts');
+  const nowMs = 1_750_000_000_000;
+  const futureExp = Math.floor((nowMs + 600_000) / 1000);
+  const pastExp = Math.floor((nowMs - 60_000) / 1000);
+
+  const malformed = inspectJwtTokenMeta('not.a.valid.jwt', 'https://inbpqtepkhifirknvptj.supabase.co', nowMs);
+  assert.equal(malformed.wellFormed, false);
+
+  const matching = inspectJwtTokenMeta(
+    makeTestJwt({
+      sub: '550e8400-e29b-41d4-a716-446655440000',
+      iss: 'https://inbpqtepkhifirknvptj.supabase.co/auth/v1',
+      role: 'authenticated',
+      exp: futureExp,
+    }),
+    'https://inbpqtepkhifirknvptj.supabase.co',
+    nowMs
+  );
+  assert.equal(matching.wellFormed, true);
+  assert.equal(matching.alg, 'ES256');
+  assert.equal(matching.issuerMismatch, false);
+  assert.equal(matching.isExpired, false);
+
+  const mismatch = inspectJwtTokenMeta(
+    makeTestJwt({
+      sub: '550e8400-e29b-41d4-a716-446655440000',
+      iss: 'https://otherproject.supabase.co/auth/v1',
+      exp: futureExp,
+    }),
+    'https://inbpqtepkhifirknvptj.supabase.co',
+    nowMs
+  );
+  assert.equal(mismatch.issuerMismatch, true);
+  assert.equal(mismatch.issHost, 'otherproject.supabase.co');
+  assert.equal(mismatch.expectedHost, 'inbpqtepkhifirknvptj.supabase.co');
+
+  const expired = inspectJwtTokenMeta(
+    makeTestJwt({ iss: 'https://inbpqtepkhifirknvptj.supabase.co/auth/v1', exp: pastExp }),
+    'https://inbpqtepkhifirknvptj.supabase.co',
+    nowMs
+  );
+  assert.equal(expired.isExpired, true);
+
+  const scrubbed = sanitizeAuthVerificationDetail('Rejected Bearer abc.def.ghi with key sb_secret_topsecret123');
+  assert.equal(scrubbed.includes('sb_secret_topsecret123'), false);
+  assert.equal(scrubbed.includes('abc.def.ghi'), false);
+});
+
+test('classifySupabaseGetUserError distinguishes revoked sessions, expired tokens, and bad server keys', async () => {
+  const { classifySupabaseGetUserError } = await import('./staffAuthBackend.ts');
+
+  const revoked = classifySupabaseGetUserError({
+    status: 403,
+    code: 'session_not_found',
+    message: 'Session from session_id claim in JWT does not exist',
+  });
+  assert.equal(revoked.code, 'session_not_found');
+  assert.equal(revoked.status, 401);
+  assert.equal(revoked.kind, 'session_not_found');
+
+  const expired = classifySupabaseGetUserError({ status: 401, message: 'token is expired' });
+  assert.equal(expired.code, 'token_expired');
+
+  const badKey = classifySupabaseGetUserError({ status: 401, message: 'Invalid API key' });
+  assert.equal(badKey.code, 'invalid_server_key');
+  assert.equal(badKey.status, 503);
+
+  const other = classifySupabaseGetUserError({ status: 403, message: 'Invalid signature format' });
+  assert.equal(other.kind, 'allow_jwks_fallback');
+});
+
+test('verifyAccessTokenWithSupabaseAdmin rejects session_not_found and uses ES256 getClaims+getUserById fallback securely', async () => {
+  const { verifyAccessTokenWithSupabaseAdmin } = await import('../../api/_lib/supabaseAdmin.ts');
+  const futureExp = Math.floor((Date.now() + 600_000) / 1000);
+  const userId = '550e8400-e29b-41d4-a716-446655440000';
+  const es256Jwt = makeTestJwt({
+    sub: userId,
+    iss: 'https://inbpqtepkhifirknvptj.supabase.co/auth/v1',
+    role: 'authenticated',
+    exp: futureExp,
+  });
+
+  // 1. Mismatched issuer fails immediately
+  const wrongIssuerJwt = makeTestJwt({
+    sub: userId,
+    iss: 'https://differentproject.supabase.co/auth/v1',
+    role: 'authenticated',
+    exp: futureExp,
+  });
+  const mismatchRes = await verifyAccessTokenWithSupabaseAdmin(
+    {} as never,
+    wrongIssuerJwt,
+    'https://inbpqtepkhifirknvptj.supabase.co'
+  );
+  assert.equal(mismatchRes.ok, false);
+  if (!mismatchRes.ok) {
+    assert.equal(mismatchRes.code, 'project_mismatch');
+    assert.equal(mismatchRes.status, 401);
+  }
+
+  // 2. Revoked session MUST NOT fall back to getClaims
+  let getClaimsCalled = false;
+  const revokedRes = await verifyAccessTokenWithSupabaseAdmin(
+    {
+      auth: {
+        getUser: async () => ({
+          data: { user: null },
+          error: { status: 403, code: 'session_not_found', message: 'Auth session missing!' },
+        }),
+        getClaims: async () => {
+          getClaimsCalled = true;
+          return { data: null, error: null };
+        },
+      },
+    } as never,
+    es256Jwt,
+    'https://inbpqtepkhifirknvptj.supabase.co'
+  );
+  assert.equal(revokedRes.ok, false);
+  assert.equal(getClaimsCalled, false);
+  if (!revokedRes.ok) {
+    assert.equal(revokedRes.code, 'session_not_found');
+  }
+
+  // 3. Valid ES256 JWKS + Admin user lookup succeeds when getUser returns a non-revocation error
+  const fallbackRes = await verifyAccessTokenWithSupabaseAdmin(
+    {
+      auth: {
+        getUser: async () => ({
+          data: { user: null },
+          error: { status: 401, message: 'Unexpected GoTrue check response' },
+        }),
+        getClaims: async () => ({
+          data: {
+            claims: {
+              sub: userId,
+              role: 'authenticated',
+              iss: 'https://inbpqtepkhifirknvptj.supabase.co/auth/v1',
+            },
+          },
+          error: null,
+        }),
+        admin: {
+          getUserById: async (id: string) => ({
+            data: { user: { id, email: 'admin@example.com', app_metadata: { role: 'super_admin' } } },
+            error: null,
+          }),
+        },
+      },
+    } as never,
+    es256Jwt,
+    'https://inbpqtepkhifirknvptj.supabase.co'
+  );
+  assert.equal(fallbackRes.ok, true);
+  if (fallbackRes.ok) {
+    assert.equal(fallbackRes.method, 'getClaims+getUserById');
+    assert.equal(fallbackRes.user.id, userId);
+  }
+});
+

@@ -3,6 +3,8 @@ import { Tenant, Branch, Employee, Language } from '../../types';
 import {
   authenticatedSupabaseApiFetch,
   authenticatedSupabaseEdgeFunctionFetch,
+  getValidSupabaseAccessToken,
+  signOutSupabaseAuth,
 } from '../../services/auth';
 import {
   STAFF_ROLE_OPTIONS,
@@ -35,6 +37,7 @@ import {
   Sparkles,
   Trash2,
   Activity,
+  LogOut,
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 
@@ -50,6 +53,7 @@ interface StaffManagementModuleProps {
   accentHex?: string;
   onSaveEmployee: (employee: Employee) => void;
   onDeleteEmployee?: (employeeId: string) => void;
+  onRequireReauth?: () => Promise<void> | void;
 }
 
 const DUTY_CATEGORIES: DutyCategory[] = [
@@ -71,6 +75,7 @@ export function StaffManagementModule({
   accentHex = '#095B3B',
   onSaveEmployee,
   onDeleteEmployee,
+  onRequireReauth,
 }: StaffManagementModuleProps) {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingStaff, setEditingStaff] = useState<Employee | null>(null);
@@ -96,6 +101,7 @@ export function StaffManagementModule({
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [errorNotice, setErrorNotice] = useState<string | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
+  const [modalNeedsReauth, setModalNeedsReauth] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
   const [isDiagOpen, setIsDiagOpen] = useState(false);
@@ -103,12 +109,36 @@ export function StaffManagementModule({
   const [diagData, setDiagData] = useState<any>(null);
   const [diagError, setDiagError] = useState<string | null>(null);
 
+  const handleReauthRedirect = async () => {
+    setIsModalOpen(false);
+    setDutiesModalStaff(null);
+    setResetPasswordStaff(null);
+    setDeleteConfirmStaff(null);
+    if (onRequireReauth) {
+      await onRequireReauth();
+      return;
+    }
+    await signOutSupabaseAuth().catch(() => undefined);
+    if (typeof window !== 'undefined') {
+      window.location.reload();
+    }
+  };
+
   const handleRunDiagnostics = async () => {
     setIsDiagOpen(true);
     setDiagLoading(true);
     setDiagError(null);
     try {
-      const res = await fetch('/api/staff/debug');
+      const headers: Record<string, string> = {};
+      try {
+        const tokenRes = await getValidSupabaseAccessToken(false);
+        if (tokenRes.ok && tokenRes.accessToken) {
+          headers.Authorization = `Bearer ${tokenRes.accessToken}`;
+        }
+      } catch {
+        // Proceed with server-only diagnostics even if client token is missing
+      }
+      const res = await fetch('/api/staff/debug', { headers });
       const text = await res.text();
       let json: any = null;
       try {
@@ -175,6 +205,7 @@ export function StaffManagementModule({
   const openAddModal = () => {
     setEditingStaff(null);
     setModalError(null);
+    setModalNeedsReauth(false);
     setName('');
     setEmail('');
     setPhone('');
@@ -192,6 +223,7 @@ export function StaffManagementModule({
   const openEditModal = (emp: Employee) => {
     setEditingStaff(emp);
     setModalError(null);
+    setModalNeedsReauth(false);
     setName(emp.name);
     setEmail(emp.email);
     setPhone(emp.phone);
@@ -208,6 +240,7 @@ export function StaffManagementModule({
 
   const openDutiesModal = (emp: Employee) => {
     setModalError(null);
+    setModalNeedsReauth(false);
     setDutiesModalStaff(emp);
     setSelectedDuties(resolveEmployeeDuties(emp));
     setCustomDuties(emp.customDuties || []);
@@ -216,6 +249,7 @@ export function StaffManagementModule({
 
   const openResetPasswordModal = (emp: Employee) => {
     setModalError(null);
+    setModalNeedsReauth(false);
     setResetPasswordStaff(emp);
     setResetNewPassword('');
     setResetConfirmPassword('');
@@ -238,6 +272,7 @@ export function StaffManagementModule({
     e.preventDefault();
     if (isSubmitting) return;
     setModalError(null);
+    setModalNeedsReauth(false);
 
     const cleanName = name.trim();
     const cleanEmail = email.trim().toLowerCase();
@@ -296,6 +331,9 @@ export function StaffManagementModule({
         });
 
         if (primaryResult.tokenError || !primaryResult.response) {
+          if (primaryResult.requiresReauth) {
+            setModalNeedsReauth(true);
+          }
           setModalError(
             primaryResult.tokenError ||
               'Your Super Administrator session token could not be verified. Please sign in again before managing staff accounts.'
@@ -314,6 +352,9 @@ export function StaffManagementModule({
               createPayload
             );
             if (edgeResult.tokenError) {
+              if (edgeResult.requiresReauth) {
+                setModalNeedsReauth(true);
+              }
               setModalError(edgeResult.tokenError);
               return;
             }
@@ -332,6 +373,15 @@ export function StaffManagementModule({
         const { data, rawText } = await readStaffApiResponse(activeResponse);
         const createdUserId = data.userId || data.user?.id;
         if (!activeResponse.ok || !data.ok || !createdUserId) {
+          if (
+            activeResponse.status === 401 ||
+            data.code === 'session_not_found' ||
+            data.code === 'project_mismatch' ||
+            data.code === 'token_expired' ||
+            data.code === 'missing_token'
+          ) {
+            setModalNeedsReauth(true);
+          }
           const rawServerMsg =
             data.error ||
             data.message ||
@@ -369,6 +419,9 @@ export function StaffManagementModule({
         });
 
         if (updateResult.tokenError || !updateResult.response) {
+          if (updateResult.requiresReauth) {
+            setModalNeedsReauth(true);
+          }
           setModalError(
             updateResult.tokenError ||
               'Your Super Administrator session token could not be verified. Please sign in again.'
@@ -379,6 +432,9 @@ export function StaffManagementModule({
         const res = updateResult.response;
         const { data, rawText } = await readStaffApiResponse(res);
         if (!res.ok || !data.ok) {
+          if (res.status === 401) {
+            setModalNeedsReauth(true);
+          }
           const rawMsg =
             data.error ||
             data.message ||
@@ -1027,7 +1083,17 @@ export function StaffManagementModule({
                     <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                     <span className="flex-1">{modalError}</span>
                   </div>
-                  <div className="pt-1 flex items-center gap-2">
+                  <div className="pt-1 flex flex-wrap items-center gap-2">
+                    {modalNeedsReauth && (
+                      <button
+                        type="button"
+                        onClick={handleReauthRedirect}
+                        className="px-2.5 py-1 text-[11px] font-bold rounded-lg bg-rose-600 hover:bg-rose-700 text-white transition cursor-pointer flex items-center gap-1.5"
+                      >
+                        <LogOut className="w-3.5 h-3.5" />
+                        <span>Sign Out &amp; Sign In Again</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={handleRunDiagnostics}
@@ -1587,6 +1653,28 @@ export function StaffManagementModule({
                   {diagData.supabaseAdminAuthPing?.error && (
                     <div className="text-rose-600 dark:text-rose-400 font-mono text-[11px] bg-rose-50 dark:bg-rose-950/40 p-2 rounded-lg">
                       {diagData.supabaseAdminAuthPing.error}
+                    </div>
+                  )}
+                  {diagData.supabaseAdminAuthPing?.callerTokenCheck && (
+                    <div className="pt-2 mt-2 border-t border-slate-200/70 dark:border-slate-700/60 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <span className="font-semibold text-slate-600 dark:text-slate-300">
+                        Active Session Token Check
+                      </span>
+                      {!diagData.supabaseAdminAuthPing.callerTokenCheck.tokenProvided ? (
+                        <span className="text-amber-600 dark:text-amber-400 font-semibold">
+                          No active browser session token found
+                        </span>
+                      ) : diagData.supabaseAdminAuthPing.callerTokenCheck.verified ? (
+                        <span className="text-emerald-600 dark:text-emerald-400 font-bold">
+                          ✓ Verified ({diagData.supabaseAdminAuthPing.callerTokenCheck.alg || 'JWT'},{' '}
+                          {diagData.supabaseAdminAuthPing.callerTokenCheck.verificationMethod})
+                        </span>
+                      ) : (
+                        <span className="text-rose-600 dark:text-rose-400 font-bold">
+                          ✗ {diagData.supabaseAdminAuthPing.callerTokenCheck.errorCode || 'rejected'}:{' '}
+                          {diagData.supabaseAdminAuthPing.callerTokenCheck.error}
+                        </span>
+                      )}
                     </div>
                   )}
                 </div>

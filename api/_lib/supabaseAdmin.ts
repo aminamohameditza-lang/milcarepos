@@ -1,8 +1,11 @@
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js';
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import {
-  CanonicalRole,
+  type CanonicalRole,
+  classifySupabaseGetUserError,
   formatDisplayRole,
+  inspectJwtTokenMeta,
+  sanitizeAuthVerificationDetail,
   verifyCallerSuperAdminFromRecords,
 } from '../../src/utils/staffAuthBackend.ts';
 
@@ -193,12 +196,13 @@ export function extractBearerToken(
   return token || null;
 }
 
-export async function authenticateSuperAdminCaller(
+export async function verifyAccessTokenWithSupabaseAdmin(
   supabaseAdmin: SupabaseClient,
-  jwt: string | null
+  jwt: string | null,
+  expectedSupabaseUrl?: string | null
 ): Promise<
-  | { ok: true; businessId: string; callerUserId: string; callerEmail: string }
-  | { ok: false; status: number; error: string; code?: string }
+  | { ok: true; user: User; method: 'getUser' | 'getClaims+getUserById' }
+  | { ok: false; status: number; code: string; error: string }
 > {
   if (!jwt) {
     return {
@@ -209,44 +213,156 @@ export async function authenticateSuperAdminCaller(
     };
   }
 
-  const {
-    data: { user: callerUser },
-    error: userError,
-  } = await supabaseAdmin.auth.getUser(jwt);
+  const resolvedCfgUrl =
+    expectedSupabaseUrl ??
+    (() => {
+      const cfg = getServerSupabaseConfig();
+      return cfg.ok ? cfg.supabaseUrl : null;
+    })();
 
-  if (userError || !callerUser) {
-    const rawMsg = (userError?.message || '').trim();
-    const lowerMsg = rawMsg.toLowerCase();
-    console.warn('[authenticateSuperAdminCaller] Token verification failed:', {
-      status: (userError as { status?: number } | null)?.status,
-      code: (userError as { code?: string } | null)?.code,
-      message: rawMsg,
-    });
-
-    if (
-      lowerMsg.includes('invalid api key') ||
-      lowerMsg.includes('no api key') ||
-      lowerMsg.includes('apikey')
-    ) {
-      return {
-        ok: false,
-        status: 503,
-        code: 'invalid_server_key',
-        error:
-          'Server Supabase credentials are invalid or misconfigured. Verify SUPABASE_SERVICE_ROLE_KEY on the server.',
-      };
-    }
-
-    const isExpired = lowerMsg.includes('expired');
+  const meta = inspectJwtTokenMeta(jwt, resolvedCfgUrl);
+  if (!meta.wellFormed) {
     return {
       ok: false,
       status: 401,
-      code: isExpired ? 'token_expired' : 'invalid_token',
-      error: isExpired
-        ? 'Unauthorized: Expired Supabase access token.'
-        : 'Unauthorized: Invalid or expired Supabase access token.',
+      code: 'invalid_token',
+      error:
+        'Unauthorized: Malformed Supabase access token. Please sign out and sign in again.',
     };
   }
+
+  if (meta.issuerMismatch) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'project_mismatch',
+      error: `Unauthorized: Access token was issued by '${meta.issHost}' instead of server project '${meta.expectedHost}'. Please sign out and sign in again.`,
+    };
+  }
+
+  if (meta.isExpired) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'token_expired',
+      error: 'Unauthorized: Expired Supabase access token.',
+    };
+  }
+
+  const isBannedUser = (u: User | null | undefined): boolean => {
+    const bannedUntil = (u as { banned_until?: string | null } | null | undefined)?.banned_until;
+    if (!bannedUntil) return false;
+    const ms = Date.parse(bannedUntil);
+    return Number.isFinite(ms) && ms > Date.now();
+  };
+
+  const {
+    data: { user: directUser },
+    error: userError,
+  } = await supabaseAdmin.auth.getUser(jwt);
+
+  if (!userError && directUser) {
+    if (isBannedUser(directUser)) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'account_suspended',
+        error: 'Forbidden: Your administrator account is suspended in Supabase Auth.',
+      };
+    }
+    return { ok: true, user: directUser, method: 'getUser' };
+  }
+
+  const classified = classifySupabaseGetUserError(userError);
+  console.warn('[verifyAccessTokenWithSupabaseAdmin] getUser failed:', {
+    status: (userError as { status?: number } | null)?.status,
+    code: (userError as { code?: string } | null)?.code,
+    kind: classified.kind,
+    alg: meta.alg,
+    issHost: meta.issHost,
+    message: sanitizeAuthVerificationDetail(userError?.message),
+  });
+
+  if (classified.kind !== 'allow_jwks_fallback') {
+    return {
+      ok: false,
+      status: classified.status,
+      code: classified.code,
+      error: classified.error,
+    };
+  }
+
+  // Fallback for ES256/RS256 asymmetric JWTs: verify signature cryptographically via JWKS + verify user via Admin API
+  if (meta.alg && !meta.alg.toUpperCase().startsWith('HS') && typeof supabaseAdmin.auth.getClaims === 'function') {
+    try {
+      const { data: claimsData, error: claimsErr } = await supabaseAdmin.auth.getClaims(jwt);
+      const claims = claimsData?.claims as Record<string, unknown> | undefined;
+      const sub = typeof claims?.sub === 'string' ? claims.sub : '';
+      const roleClaim = typeof claims?.role === 'string' ? claims.role : '';
+
+      if (!claimsErr && claims && isValidUuid(sub) && roleClaim === 'authenticated') {
+        const { data: adminUserData, error: adminUserErr } = await supabaseAdmin.auth.admin.getUserById(sub);
+        const adminUser = adminUserData?.user;
+
+        if (!adminUserErr && adminUser) {
+          if (isBannedUser(adminUser)) {
+            return {
+              ok: false,
+              status: 403,
+              code: 'account_suspended',
+              error: 'Forbidden: Your administrator account is suspended in Supabase Auth.',
+            };
+          }
+          return { ok: true, user: adminUser, method: 'getClaims+getUserById' };
+        }
+      } else if (claimsErr) {
+        const safeClaimsMsg = sanitizeAuthVerificationDetail(claimsErr.message);
+        const lowerClaimsMsg = safeClaimsMsg.toLowerCase();
+        if (lowerClaimsMsg.includes('expired')) {
+          return {
+            ok: false,
+            status: 401,
+            code: 'token_expired',
+            error: 'Unauthorized: Expired Supabase access token.',
+          };
+        }
+        return {
+          ok: false,
+          status: 401,
+          code: 'invalid_token',
+          error: safeClaimsMsg
+            ? `Unauthorized: Token signature check failed (${safeClaimsMsg}).`
+            : classified.error,
+        };
+      }
+    } catch (claimsEx) {
+      console.warn(
+        '[verifyAccessTokenWithSupabaseAdmin] getClaims verification threw:',
+        claimsEx instanceof Error ? claimsEx.message : claimsEx
+      );
+    }
+  }
+
+  return {
+    ok: false,
+    status: classified.status,
+    code: classified.code,
+    error: classified.error,
+  };
+}
+
+export async function authenticateSuperAdminCaller(
+  supabaseAdmin: SupabaseClient,
+  jwt: string | null
+): Promise<
+  | { ok: true; businessId: string; callerUserId: string; callerEmail: string }
+  | { ok: false; status: number; error: string; code?: string }
+> {
+  const tokenRes = await verifyAccessTokenWithSupabaseAdmin(supabaseAdmin, jwt);
+  if (!tokenRes.ok) {
+    return tokenRes;
+  }
+  const callerUser = tokenRes.user;
 
   const { data: callerProfile } = await supabaseAdmin
     .from('profiles')

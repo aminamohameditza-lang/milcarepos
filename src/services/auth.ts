@@ -197,16 +197,22 @@ async function provisionSuperAdminWorkspace(
       .eq('id', supaUser.id)
       .maybeSingle();
 
-    if (!existingProfile) {
-      await client.from('profiles').insert({
+    const isUuid = (val: string | null | undefined) =>
+      Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val.trim()));
+
+    if (!existingProfile && isUuid(businessId)) {
+      const { error: insertProfileErr } = await client.from('profiles').insert({
         id: supaUser.id,
         full_name: metadataName,
         email: cleanEmail,
         business_id: businessId,
-        role_id: roleId || 'super_admin',
+        role_id: isUuid(roleId) ? roleId : null,
         account_status: 'active',
       });
-    } else if (existingProfile.business_id) {
+      if (insertProfileErr) {
+        console.warn('[provisionSuperAdminWorkspace] Unable to insert owner profile:', insertProfileErr.message);
+      }
+    } else if (existingProfile?.business_id) {
       businessId = String(existingProfile.business_id);
     }
   } catch {
@@ -828,7 +834,10 @@ async function refreshSupabaseSessionSingleFlight(
 
   inFlightRefreshPromise = (async () => {
     const { data, error } = await client.auth.refreshSession();
-    if (error || !data?.session?.access_token) {
+    if (error) {
+      throw new Error(error.message || 'Session refresh rejected');
+    }
+    if (!data?.session?.access_token) {
       return null;
     }
     return {

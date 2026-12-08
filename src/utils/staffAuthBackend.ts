@@ -412,3 +412,182 @@ export function verifyCallerSuperAdminFromRecords(
     callerRole: 'super_admin',
   };
 }
+
+export interface JwtTokenMetadata {
+  wellFormed: boolean;
+  alg: string | null;
+  kid: string | null;
+  sub: string | null;
+  iss: string | null;
+  issHost: string | null;
+  expectedHost: string | null;
+  issuerMismatch: boolean;
+  expSec: number | null;
+  isExpired: boolean;
+  expiresInSec: number | null;
+}
+
+function decodeBase64UrlUtf8(segment: string): string {
+  const normalized = segment.replace(/-/g, '+').replace(/_/g, '/');
+  const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4);
+  if (typeof atob === 'function') {
+    const binary = atob(padded);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new TextDecoder().decode(bytes);
+  }
+  return Buffer.from(padded, 'base64').toString('utf8');
+}
+
+export function inspectJwtTokenMeta(
+  jwt: string | null | undefined,
+  expectedSupabaseUrl?: string | null,
+  nowMs = Date.now()
+): JwtTokenMetadata {
+  let expectedHost: string | null = null;
+  if (expectedSupabaseUrl) {
+    try {
+      expectedHost = new URL(expectedSupabaseUrl.trim()).host.toLowerCase();
+    } catch {
+      expectedHost = null;
+    }
+  }
+
+  const empty: JwtTokenMetadata = {
+    wellFormed: false,
+    alg: null,
+    kid: null,
+    sub: null,
+    iss: null,
+    issHost: null,
+    expectedHost,
+    issuerMismatch: false,
+    expSec: null,
+    isExpired: false,
+    expiresInSec: null,
+  };
+
+  if (!jwt || typeof jwt !== 'string') return empty;
+  const parts = jwt.trim().split('.');
+  if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
+    return empty;
+  }
+
+  try {
+    const header = JSON.parse(decodeBase64UrlUtf8(parts[0])) as Record<string, unknown>;
+    const payload = JSON.parse(decodeBase64UrlUtf8(parts[1])) as Record<string, unknown>;
+    if (!header || typeof header !== 'object' || !payload || typeof payload !== 'object') {
+      return empty;
+    }
+
+    const iss = typeof payload.iss === 'string' ? payload.iss.trim() : null;
+    let issHost: string | null = null;
+    if (iss) {
+      try {
+        issHost = new URL(iss).host.toLowerCase();
+      } catch {
+        issHost = null;
+      }
+    }
+
+    const expSec =
+      typeof payload.exp === 'number' && Number.isFinite(payload.exp) && payload.exp > 0
+        ? payload.exp
+        : null;
+    const nowSec = Math.floor(nowMs / 1000);
+    const expiresInSec = expSec !== null ? expSec - nowSec : null;
+    const isExpired = expSec !== null && expSec * 1000 <= nowMs;
+    const issuerMismatch = Boolean(
+      issHost && expectedHost && issHost !== expectedHost
+    );
+
+    return {
+      wellFormed: true,
+      alg: typeof header.alg === 'string' ? header.alg : null,
+      kid: typeof header.kid === 'string' ? header.kid : null,
+      sub: typeof payload.sub === 'string' ? payload.sub : null,
+      iss,
+      issHost,
+      expectedHost,
+      issuerMismatch,
+      expSec,
+      isExpired,
+      expiresInSec,
+    };
+  } catch {
+    return empty;
+  }
+}
+
+export function sanitizeAuthVerificationDetail(rawMsg: string | null | undefined): string {
+  const cleaned = (rawMsg || '')
+    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, '[redacted-jwt]')
+    .replace(/\bsb_(secret|publishable)_[A-Za-z0-9_-]+\b/g, '[redacted-key]')
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [redacted]')
+    .trim();
+  if (!cleaned) return '';
+  return cleaned.length > 180 ? `${cleaned.slice(0, 177)}...` : cleaned;
+}
+
+export function classifySupabaseGetUserError(
+  error: { message?: string | null; status?: number | null; code?: string | null } | null | undefined
+): {
+  kind: 'invalid_server_key' | 'session_not_found' | 'token_expired' | 'allow_jwks_fallback';
+  status: 401 | 503;
+  code: 'invalid_server_key' | 'session_not_found' | 'token_expired' | 'invalid_token';
+  error: string;
+} {
+  const rawMsg = (error?.message || '').trim();
+  const lowerMsg = rawMsg.toLowerCase();
+  const rawCode = (error?.code || '').trim().toLowerCase();
+
+  if (
+    lowerMsg.includes('invalid api key') ||
+    lowerMsg.includes('no api key') ||
+    lowerMsg.includes('apikey')
+  ) {
+    return {
+      kind: 'invalid_server_key',
+      status: 503,
+      code: 'invalid_server_key',
+      error:
+        'Server Supabase credentials are invalid or misconfigured. Verify SUPABASE_SERVICE_ROLE_KEY on the server.',
+    };
+  }
+
+  if (
+    rawCode === 'session_not_found' ||
+    lowerMsg.includes('session_not_found') ||
+    lowerMsg.includes('session from session_id claim') ||
+    lowerMsg.includes('auth session missing')
+  ) {
+    return {
+      kind: 'session_not_found',
+      status: 401,
+      code: 'session_not_found',
+      error:
+        'Your Supabase login session is no longer active on the server. Please sign out and sign in again.',
+    };
+  }
+
+  if (lowerMsg.includes('expired')) {
+    return {
+      kind: 'token_expired',
+      status: 401,
+      code: 'token_expired',
+      error: 'Unauthorized: Expired Supabase access token.',
+    };
+  }
+
+  return {
+    kind: 'allow_jwks_fallback',
+    status: 401,
+    code: 'invalid_token',
+    error: rawMsg
+      ? `Unauthorized: ${sanitizeAuthVerificationDetail(rawMsg)}`
+      : 'Unauthorized: Invalid or expired Supabase access token.',
+  };
+}
+

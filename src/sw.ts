@@ -1,4 +1,4 @@
-const CACHE_NAME = 'milemarket-pwa-v1';
+const CACHE_NAME = 'milecarepos-pwa-v2';
 const IDB_NAME = 'milemarket_offline_sync';
 const IDB_VERSION = 1;
 const IDB_STORE = 'sync_queue';
@@ -215,6 +215,8 @@ sw.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== sw.location.origin) return;
   if (
+    url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/functions/') ||
     url.pathname.startsWith('/@vite') ||
     url.pathname.startsWith('/src/') ||
     url.pathname.startsWith('/node_modules/') ||
@@ -239,20 +241,20 @@ sw.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Network-first with offline cache fallback so new deployments never serve stale JS bundles
   event.respondWith(
-    caches.match(req).then((cached) => {
-      const networkFetch = fetch(req)
-        .then((res) => {
-          if (res && res.ok) {
-            const copy = res.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(req, copy)).catch(() => undefined);
-          }
-          return res;
-        })
-        .catch(() => cached || Response.error());
-
-      return cached || networkFetch;
-    })
+    fetch(req)
+      .then((res) => {
+        if (res && res.ok) {
+          const copy = res.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(req, copy)).catch(() => undefined);
+        }
+        return res;
+      })
+      .catch(async () => {
+        const cached = await caches.match(req);
+        return cached || Response.error();
+      })
   );
 });
 
