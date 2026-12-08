@@ -28,7 +28,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const jwt = extractBearerToken(req.headers);
     const callerAuth = await authenticateSuperAdminCaller(supabaseAdmin, jwt);
     if (!callerAuth.ok) {
-      return res.status(callerAuth.status).json({ ok: false, error: callerAuth.error });
+      return res.status(callerAuth.status).json({
+        ok: false,
+        ...(callerAuth.code ? { code: callerAuth.code } : {}),
+        error: callerAuth.error,
+      });
     }
 
     const bodySource =

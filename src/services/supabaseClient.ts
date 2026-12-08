@@ -57,6 +57,13 @@ export function isSupabaseConfigured(): boolean {
   return true;
 }
 
+export function getSupabasePublicEndpointCredentials(): { url: string; anonKey: string } {
+  if (sessionOverride && validateSupabaseConfig(sessionOverride.url, sessionOverride.anonKey).valid) {
+    return { url: sessionOverride.url, anonKey: sessionOverride.anonKey };
+  }
+  return readEnvCredentials();
+}
+
 export function setSessionSupabaseConfig(url: string, anonKey: string): {
   ok: boolean;
   error?: string;

@@ -16,6 +16,7 @@ export interface DiagnosticResult {
     supabaseUrlConfigured: boolean;
     supabaseUrlHost: string | null;
     supabaseUrlProtocol: string | null;
+    supabaseUrlPath?: string | null;
     urlSource: string | null;
     serviceRoleKeyConfigured: boolean;
     serviceRoleKeySource: string | null;
@@ -86,11 +87,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   let urlHost: string | null = null;
   let urlProtocol: string | null = null;
+  let urlPath: string | null = null;
   if (cfg.ok && cfg.supabaseUrl) {
     try {
       const parsed = new URL(cfg.supabaseUrl);
       urlHost = parsed.host;
       urlProtocol = parsed.protocol;
+      urlPath = parsed.pathname;
     } catch {
       urlHost = null;
     }
@@ -114,6 +117,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       supabaseUrlConfigured: cfg.ok ? Boolean(cfg.supabaseUrl) : false,
       supabaseUrlHost: urlHost,
       supabaseUrlProtocol: urlProtocol,
+      supabaseUrlPath: urlPath,
       urlSource: cfg.ok ? cfg.urlSource : (rawUrl ? 'unparsed' : null),
       serviceRoleKeyConfigured: cfg.ok ? Boolean(cfg.serviceRoleKey) : false,
       serviceRoleKeySource: cfg.ok ? cfg.keySource : (rawKey ? 'unparsed' : null),

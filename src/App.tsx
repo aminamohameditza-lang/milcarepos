@@ -356,7 +356,7 @@ export default function App() {
         setAuthUser(nextUser);
         setIsAuthenticated(true);
         setAuthNotice(null);
-        if (nextUser.businessId) {
+        if (nextUser.businessId && event !== 'TOKEN_REFRESHED') {
           setCurrentTenant(nextUser.businessId);
           refreshWorkspace();
         }

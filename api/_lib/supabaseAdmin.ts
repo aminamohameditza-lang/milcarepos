@@ -98,7 +98,26 @@ export function getServerSupabaseConfig():
     keySource = 'SERVICE_ROLE_KEY';
   }
 
-  const cleanUrl = rawUrl.replace(/^["'\s]+|["'\s]+$/g, '').trim().replace(/\/+$/, '');
+  let cleanUrl = rawUrl.replace(/^["'\s]+|["'\s]+$/g, '').trim().replace(/\/+$/, '');
+  if (cleanUrl) {
+    try {
+      const parsed = new URL(cleanUrl);
+      const lowerPath = parsed.pathname.toLowerCase();
+      if (
+        parsed.hostname.endsWith('.supabase.co') ||
+        parsed.hostname.endsWith('.supabase.in') ||
+        lowerPath.startsWith('/rest/v1') ||
+        lowerPath.startsWith('/auth/v1') ||
+        lowerPath.startsWith('/storage/v1') ||
+        lowerPath.startsWith('/functions/v1') ||
+        lowerPath.startsWith('/graphql/v1')
+      ) {
+        cleanUrl = parsed.origin;
+      }
+    } catch {
+      // Keep cleanUrl as-is so downstream validator reports malformed URL clearly
+    }
+  }
   const cleanKey = rawKey.replace(/^["'\s]+|["'\s]+$/g, '').trim();
 
   if (!cleanUrl) {
@@ -138,6 +157,15 @@ export function createSupabaseAdminClient():
     return { ok: false, status: 503, error: cfg.error };
   }
 
+  if (cfg.keyType === 'jwt_anon' || cfg.keyType === 'sb_publishable') {
+    return {
+      ok: false,
+      status: 503,
+      error:
+        'Server misconfiguration: SUPABASE_SERVICE_ROLE_KEY is set to a public anon/publishable key instead of the server-side service role secret key.',
+    };
+  }
+
   const client = createClient(cfg.supabaseUrl, cfg.serviceRoleKey, {
     auth: {
       persistSession: false,
@@ -170,12 +198,13 @@ export async function authenticateSuperAdminCaller(
   jwt: string | null
 ): Promise<
   | { ok: true; businessId: string; callerUserId: string; callerEmail: string }
-  | { ok: false; status: number; error: string }
+  | { ok: false; status: number; error: string; code?: string }
 > {
   if (!jwt) {
     return {
       ok: false,
       status: 401,
+      code: 'missing_token',
       error: 'Unauthorized: Missing Authorization Bearer session token.',
     };
   }
@@ -186,10 +215,36 @@ export async function authenticateSuperAdminCaller(
   } = await supabaseAdmin.auth.getUser(jwt);
 
   if (userError || !callerUser) {
+    const rawMsg = (userError?.message || '').trim();
+    const lowerMsg = rawMsg.toLowerCase();
+    console.warn('[authenticateSuperAdminCaller] Token verification failed:', {
+      status: (userError as { status?: number } | null)?.status,
+      code: (userError as { code?: string } | null)?.code,
+      message: rawMsg,
+    });
+
+    if (
+      lowerMsg.includes('invalid api key') ||
+      lowerMsg.includes('no api key') ||
+      lowerMsg.includes('apikey')
+    ) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'invalid_server_key',
+        error:
+          'Server Supabase credentials are invalid or misconfigured. Verify SUPABASE_SERVICE_ROLE_KEY on the server.',
+      };
+    }
+
+    const isExpired = lowerMsg.includes('expired');
     return {
       ok: false,
       status: 401,
-      error: 'Unauthorized: Invalid or expired Supabase access token.',
+      code: isExpired ? 'token_expired' : 'invalid_token',
+      error: isExpired
+        ? 'Unauthorized: Expired Supabase access token.'
+        : 'Unauthorized: Invalid or expired Supabase access token.',
     };
   }
 

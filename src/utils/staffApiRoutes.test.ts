@@ -112,7 +112,9 @@ test('staff handlers fail closed with 503 when service role key is missing and 4
       const noAuthRes = createMockResponse();
       await fn({ method: 'POST', headers: {}, body: {} } as never, noAuthRes as never);
       assert.equal(noAuthRes.getStatus(), 401);
-      assert.equal((noAuthRes.getBody() as { ok: boolean }).ok, false);
+      const body = noAuthRes.getBody() as { ok: boolean; code?: string };
+      assert.equal(body.ok, false);
+      assert.equal(body.code, 'missing_token');
     }
   } finally {
     if (prevUrl === undefined) delete process.env.SUPABASE_URL;
@@ -126,6 +128,58 @@ test('staff handlers fail closed with 503 when service role key is missing and 4
 
     if (prevAltKey === undefined) delete process.env.SUPABASE_SERVICE_KEY;
     else process.env.SUPABASE_SERVICE_KEY = prevAltKey;
+  }
+});
+
+test('createStaffHandler rejects anon or publishable keys in SUPABASE_SERVICE_ROLE_KEY with HTTP 503 (never 401)', async () => {
+  const prevUrl = process.env.SUPABASE_URL;
+  const prevKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const anonPayload = Buffer.from(JSON.stringify({ role: 'anon', iss: 'supabase' })).toString('base64url');
+  const anonJwt = `${header}.${anonPayload}.sig`;
+
+  try {
+    process.env.SUPABASE_URL = 'https://example.supabase.co';
+
+    for (const badKey of [anonJwt, 'sb_publishable_fake_key_123']) {
+      process.env.SUPABASE_SERVICE_ROLE_KEY = badKey;
+      const res = createMockResponse();
+      await createStaffHandler(
+        { method: 'POST', headers: { authorization: 'Bearer valid.looking.jwt' }, body: {} } as never,
+        res as never
+      );
+      assert.equal(res.getStatus(), 503);
+      const body = res.getBody() as { ok: boolean; error: string };
+      assert.equal(body.ok, false);
+      assert.match(body.error, /anon|publishable/i);
+    }
+  } finally {
+    if (prevUrl === undefined) delete process.env.SUPABASE_URL;
+    else process.env.SUPABASE_URL = prevUrl;
+    if (prevKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    else process.env.SUPABASE_SERVICE_ROLE_KEY = prevKey;
+  }
+});
+
+test('getServerSupabaseConfig normalizes SUPABASE_URL when Data API /rest/v1 subpath is accidentally included', async () => {
+  const { getServerSupabaseConfig } = await import('../../api/_lib/supabaseAdmin.ts');
+  const prevUrl = process.env.SUPABASE_URL;
+  const prevKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+  try {
+    process.env.SUPABASE_URL = 'https://inbpqtepkhifirknvptj.supabase.co/rest/v1/';
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'sb_secret_test_key_123456';
+    const cfg = getServerSupabaseConfig();
+    assert.equal(cfg.ok, true);
+    if (cfg.ok) {
+      assert.equal(cfg.supabaseUrl, 'https://inbpqtepkhifirknvptj.supabase.co');
+    }
+  } finally {
+    if (prevUrl === undefined) delete process.env.SUPABASE_URL;
+    else process.env.SUPABASE_URL = prevUrl;
+    if (prevKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    else process.env.SUPABASE_SERVICE_ROLE_KEY = prevKey;
   }
 });
 

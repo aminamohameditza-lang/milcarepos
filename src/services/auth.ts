@@ -10,7 +10,11 @@ import {
   resolveLandingTabForRole,
   normalizeAccountStatus,
 } from '../utils/staffAuthBackend';
-import { getSupabaseClient, isSupabaseConfigured } from './supabaseClient';
+import {
+  getSupabaseClient,
+  getSupabasePublicEndpointCredentials,
+  isSupabaseConfigured,
+} from './supabaseClient';
 import {
   validateSignInInput,
   validateSignUpInput,
@@ -18,6 +22,12 @@ import {
   isDuplicateSignUpResponse,
   normalizeSupabaseAuthError,
 } from '../utils/authValidation';
+import {
+  AccessTokenResolution,
+  AuthSessionSnapshot,
+  fetchWithAutoTokenRefresh,
+  resolveValidAccessToken,
+} from '../utils/authSession';
 
 export interface AuthenticatedUser {
   id: string;
@@ -358,6 +368,14 @@ export async function hydrateAuthenticatedUserFromDatabase(
       profileErr.message.toLowerCase().includes('does not exist'));
 
   if (schemaMissing) {
+    return {
+      ok: true,
+      user: resolveAuthenticatedUserFromSupabaseUser(supaUser),
+    };
+  }
+
+  // Never sign out the user on transient network or postgrest errors when reading profile
+  if (profileErr && !profile) {
     return {
       ok: true,
       user: resolveAuthenticatedUserFromSupabaseUser(supaUser),
@@ -799,13 +817,140 @@ export async function signInWithSupabaseGoogle(): Promise<{ ok: boolean; error?:
   return { ok: true };
 }
 
+let inFlightRefreshPromise: Promise<AuthSessionSnapshot | null> | null = null;
+
+async function refreshSupabaseSessionSingleFlight(
+  client: SupabaseClient
+): Promise<AuthSessionSnapshot | null> {
+  if (inFlightRefreshPromise) {
+    return inFlightRefreshPromise;
+  }
+
+  inFlightRefreshPromise = (async () => {
+    const { data, error } = await client.auth.refreshSession();
+    if (error || !data?.session?.access_token) {
+      return null;
+    }
+    return {
+      accessToken: data.session.access_token,
+      expiresAtSec: data.session.expires_at ?? null,
+      userId: data.session.user?.id ?? null,
+    };
+  })().finally(() => {
+    inFlightRefreshPromise = null;
+  });
+
+  return inFlightRefreshPromise;
+}
+
+export async function getValidSupabaseAccessToken(
+  forceRefresh = false
+): Promise<AccessTokenResolution> {
+  const client = getSupabaseClient();
+  if (!client) {
+    return {
+      ok: false,
+      refreshed: false,
+      requiresReauth: true,
+      error: 'Supabase Authentication is not configured.',
+    };
+  }
+
+  return resolveValidAccessToken(
+    {
+      getSession: async () => {
+        const { data, error } = await client.auth.getSession();
+        if (error || !data?.session) return null;
+        return {
+          accessToken: data.session.access_token,
+          expiresAtSec: data.session.expires_at ?? null,
+          userId: data.session.user?.id ?? null,
+        };
+      },
+      refreshSession: () => refreshSupabaseSessionSingleFlight(client),
+    },
+    { forceRefresh }
+  );
+}
+
+export async function authenticatedSupabaseApiFetch(
+  url: string,
+  init: RequestInit = {}
+): Promise<{
+  response?: Response;
+  tokenError?: string;
+  requiresReauth?: boolean;
+  retried: boolean;
+}> {
+  return fetchWithAutoTokenRefresh({
+    getAccessToken: (forceRefresh) => getValidSupabaseAccessToken(Boolean(forceRefresh)),
+    executeRequest: async (accessToken) => {
+      const headers = new Headers(init.headers || {});
+      headers.set('Authorization', `Bearer ${accessToken}`);
+      if (!headers.has('Content-Type') && init.body && typeof init.body === 'string') {
+        headers.set('Content-Type', 'application/json');
+      }
+      return fetch(url, {
+        ...init,
+        headers,
+      });
+    },
+  });
+}
+
+export async function authenticatedSupabaseEdgeFunctionFetch(
+  functionName: string,
+  body: Record<string, unknown>
+): Promise<{
+  response?: Response;
+  tokenError?: string;
+  requiresReauth?: boolean;
+  retried: boolean;
+}> {
+  const { url, anonKey } = getSupabasePublicEndpointCredentials();
+  const cleanBaseUrl = url.replace(/\/+$/, '');
+  const cleanFn = functionName.replace(/^\/+/, '');
+  const endpointUrl = `${cleanBaseUrl}/functions/v1/${cleanFn}`;
+
+  return fetchWithAutoTokenRefresh({
+    getAccessToken: (forceRefresh) => getValidSupabaseAccessToken(Boolean(forceRefresh)),
+    executeRequest: async (accessToken) =>
+      fetch(endpointUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: anonKey,
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify(body),
+      }),
+  });
+}
+
 export async function getExistingSupabaseSessionUser(): Promise<AuthenticatedUser | null> {
   const client = getSupabaseClient();
   if (!client) return null;
   try {
-    const { data, error } = await client.auth.getSession();
-    if (error) return null;
-    const supaUser = data?.session?.user;
+    const tokenRes = await getValidSupabaseAccessToken(false);
+    if (!tokenRes.ok || !tokenRes.accessToken) {
+      return null;
+    }
+
+    const { data: userData, error: userErr } = await client.auth.getUser(tokenRes.accessToken);
+    let supaUser = userData?.user || null;
+
+    if (userErr || !supaUser) {
+      const retryTokenRes = await getValidSupabaseAccessToken(true);
+      if (!retryTokenRes.ok || !retryTokenRes.accessToken) {
+        return null;
+      }
+      const retryUserRes = await client.auth.getUser(retryTokenRes.accessToken);
+      if (retryUserRes.error || !retryUserRes.data?.user) {
+        return null;
+      }
+      supaUser = retryUserRes.data.user;
+    }
+
     if (!supaUser || !supaUser.email) return null;
     const hydrated = await hydrateAuthenticatedUserFromDatabase(client, supaUser);
     return hydrated.ok && hydrated.user ? hydrated.user : null;
@@ -827,12 +972,18 @@ export function subscribeToSupabaseAuthChanges(
     if (supaUser && supaUser.email) {
       hydrateAuthenticatedUserFromDatabase(client, supaUser)
         .then((res) => {
-          onUserChange(res.ok && res.user ? res.user : null, event);
+          if (res.ok && res.user) {
+            onUserChange(res.user, event);
+          } else if (res.errorCode === 'inactive' || res.errorCode === 'missing_profile') {
+            onUserChange(null, event);
+          }
         })
         .catch(() => {
-          onUserChange(null, event);
+          if (event === 'SIGNED_OUT') {
+            onUserChange(null, event);
+          }
         });
-    } else {
+    } else if (event === 'SIGNED_OUT' || String(event) === 'USER_DELETED') {
       onUserChange(null, event);
     }
   });

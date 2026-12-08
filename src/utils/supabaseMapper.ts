@@ -17,7 +17,26 @@ import {
 export const PRODUCT_PHOTOS_BUCKET = 'product-photos';
 
 export function normalizeSupabaseUrl(rawUrl: string): string {
-  return (rawUrl || '').trim().replace(/\/+$/, '');
+  const clean = (rawUrl || '').replace(/^["'\s]+|["'\s]+$/g, '').trim().replace(/\/+$/, '');
+  if (!clean) return '';
+  try {
+    const parsed = new URL(clean);
+    const lowerPath = parsed.pathname.toLowerCase();
+    if (
+      parsed.hostname.endsWith('.supabase.co') ||
+      parsed.hostname.endsWith('.supabase.in') ||
+      lowerPath.startsWith('/rest/v1') ||
+      lowerPath.startsWith('/auth/v1') ||
+      lowerPath.startsWith('/storage/v1') ||
+      lowerPath.startsWith('/functions/v1') ||
+      lowerPath.startsWith('/graphql/v1')
+    ) {
+      return parsed.origin;
+    }
+  } catch {
+    // Let validateSupabaseConfig report invalid URL format
+  }
+  return clean;
 }
 
 export function validateSupabaseConfig(

@@ -1,6 +1,9 @@
 import { useState } from 'react';
 import { Tenant, Branch, Employee, Language } from '../../types';
-import { getSupabaseClient } from '../../services/supabaseClient';
+import {
+  authenticatedSupabaseApiFetch,
+  authenticatedSupabaseEdgeFunctionFetch,
+} from '../../services/auth';
 import {
   STAFF_ROLE_OPTIONS,
   STAFF_DUTY_CATALOG,
@@ -149,15 +152,21 @@ export function StaffManagementModule({
     setTimeout(() => setErrorNotice(null), 6000);
   };
 
-  const getAccessToken = async (): Promise<string> => {
-    const client = getSupabaseClient();
-    if (!client) return '';
+  const readStaffApiResponse = async (
+    res: Response
+  ): Promise<{ data: Record<string, any>; rawText: string }> => {
+    let rawText = '';
+    let data: Record<string, any> = {};
     try {
-      const { data: sessionData } = await client.auth.getSession();
-      return sessionData?.session?.access_token || '';
+      rawText = await res.text();
+      const parsed = JSON.parse(rawText);
+      if (parsed && typeof parsed === 'object') {
+        data = parsed as Record<string, any>;
+      }
     } catch {
-      return '';
+      // Non-JSON response
     }
+    return { data, rawText };
   };
 
   const isUuid = (val: string) =>
@@ -261,63 +270,78 @@ export function StaffManagementModule({
 
     setIsSubmitting(true);
     try {
-      const accessToken = await getAccessToken();
-      if (!accessToken) {
-        setModalError(
-          'Your Super Administrator session token could not be verified. Please sign in again before managing staff accounts.'
-        );
-        return;
-      }
-
       if (!editingStaff) {
         if (!password || password.length < 6) {
           setModalError('Staff password must be at least 6 characters.');
           return;
         }
 
-        const res = await fetch('/api/staff/create', {
+        const createPayload = {
+          branchId,
+          fullName: emp.name,
+          email: emp.email,
+          password,
+          phone: emp.phone,
+          role: emp.position,
+          salary: emp.salary,
+          accountStatus: emp.status,
+          permissions: emp.duties,
+          customDuties: emp.customDuties,
+          assignedBy: currentUserName,
+        };
+
+        const primaryResult = await authenticatedSupabaseApiFetch('/api/staff/create', {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${accessToken}`,
-          },
-          body: JSON.stringify({
-            branchId,
-            fullName: emp.name,
-            email: emp.email,
-            password,
-            phone: emp.phone,
-            role: emp.position,
-            salary: emp.salary,
-            accountStatus: emp.status,
-            permissions: emp.duties,
-            customDuties: emp.customDuties,
-            assignedBy: currentUserName,
-          }),
+          body: JSON.stringify(createPayload),
         });
 
-        let responseJson: Record<string, any> | null = null;
-        let responseText = '';
-        try {
-          responseText = await res.text();
-          responseJson = JSON.parse(responseText);
-        } catch {
-          // Non-JSON response
+        if (primaryResult.tokenError || !primaryResult.response) {
+          setModalError(
+            primaryResult.tokenError ||
+              'Your Super Administrator session token could not be verified. Please sign in again before managing staff accounts.'
+          );
+          return;
         }
 
-        const data = responseJson || {};
+        let activeResponse = primaryResult.response;
+
+        // If Vercel/local server route is unavailable or missing server secret (404/503),
+        // seamlessly delegate to the deployed Supabase Edge Function with the refreshed admin JWT.
+        if (activeResponse.status === 404 || activeResponse.status === 503) {
+          try {
+            const edgeResult = await authenticatedSupabaseEdgeFunctionFetch(
+              'create-staff-user',
+              createPayload
+            );
+            if (edgeResult.tokenError) {
+              setModalError(edgeResult.tokenError);
+              return;
+            }
+            if (
+              edgeResult.response &&
+              (edgeResult.response.ok ||
+                (edgeResult.response.status !== 404 && edgeResult.response.status !== 503))
+            ) {
+              activeResponse = edgeResult.response;
+            }
+          } catch {
+            // Retain primary server response error details below
+          }
+        }
+
+        const { data, rawText } = await readStaffApiResponse(activeResponse);
         const createdUserId = data.userId || data.user?.id;
-        if (!res.ok || !data.ok || !createdUserId) {
+        if (!activeResponse.ok || !data.ok || !createdUserId) {
           const rawServerMsg =
             data.error ||
             data.message ||
             data.msg ||
             data.error_description ||
-            (responseText && !responseText.trim().startsWith('<') ? responseText.slice(0, 300).trim() : '');
+            (rawText && !rawText.trim().startsWith('<') ? rawText.slice(0, 300).trim() : '');
 
           const formattedError = rawServerMsg
-            ? `${rawServerMsg} (HTTP ${res.status})`
-            : `Failed to create Supabase Auth account (HTTP ${res.status}). Server returned an unexpected error.`;
+            ? `${rawServerMsg} (HTTP ${activeResponse.status})`
+            : `Failed to create Supabase Auth account (HTTP ${activeResponse.status}). Server returned an unexpected error.`;
 
           setModalError(formattedError);
           return;
@@ -328,12 +352,8 @@ export function StaffManagementModule({
           emp.position = data.role;
         }
       } else if (isUuid(editingStaff.id)) {
-        const res = await fetch('/api/staff/update', {
+        const updateResult = await authenticatedSupabaseApiFetch('/api/staff/update', {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${accessToken}`,
-          },
           body: JSON.stringify({
             userId: editingStaff.id,
             fullName: emp.name,
@@ -348,22 +368,22 @@ export function StaffManagementModule({
           }),
         });
 
-        let updateJson: Record<string, any> | null = null;
-        let updateText = '';
-        try {
-          updateText = await res.text();
-          updateJson = JSON.parse(updateText);
-        } catch {
-          // Non-JSON
+        if (updateResult.tokenError || !updateResult.response) {
+          setModalError(
+            updateResult.tokenError ||
+              'Your Super Administrator session token could not be verified. Please sign in again.'
+          );
+          return;
         }
 
-        const data = updateJson || {};
+        const res = updateResult.response;
+        const { data, rawText } = await readStaffApiResponse(res);
         if (!res.ok || !data.ok) {
           const rawMsg =
             data.error ||
             data.message ||
             data.msg ||
-            (updateText && !updateText.trim().startsWith('<') ? updateText.slice(0, 300) : '');
+            (rawText && !rawText.trim().startsWith('<') ? rawText.slice(0, 300) : '');
           setModalError(rawMsg ? `${rawMsg} (HTTP ${res.status})` : `Failed to update staff account (HTTP ${res.status}).`);
           return;
         }
@@ -412,17 +432,8 @@ export function StaffManagementModule({
     setIsSubmitting(true);
     try {
       if (isUuid(dutiesModalStaff.id)) {
-        const accessToken = await getAccessToken();
-        if (!accessToken) {
-          setModalError('Session token missing. Please sign in again.');
-          return;
-        }
-        const res = await fetch('/api/staff/update', {
+        const updateResult = await authenticatedSupabaseApiFetch('/api/staff/update', {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${accessToken}`,
-          },
           body: JSON.stringify({
             userId: dutiesModalStaff.id,
             permissions: nextDuties,
@@ -430,6 +441,11 @@ export function StaffManagementModule({
             assignedBy: currentUserName,
           }),
         });
+        if (updateResult.tokenError || !updateResult.response) {
+          setModalError(updateResult.tokenError || 'Session token missing or expired. Please sign in again.');
+          return;
+        }
+        const res = updateResult.response;
         const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
         if (!res.ok || !data.ok) {
           setModalError(data.error || `Failed to save permissions (HTTP ${res.status}).`);
@@ -458,25 +474,21 @@ export function StaffManagementModule({
     setActionLoadingId(emp.id);
     try {
       if (isUuid(emp.id)) {
-        const accessToken = await getAccessToken();
-        if (!accessToken) {
-          notifyError('Session token missing. Please sign in again.');
-          return;
-        }
-        const res = await fetch('/api/staff/deactivate', {
+        const statusResult = await authenticatedSupabaseApiFetch('/api/staff/deactivate', {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${accessToken}`,
-          },
           body: JSON.stringify({
             userId: emp.id,
             accountStatus: nextStatus,
           }),
         });
+        if (statusResult.tokenError || !statusResult.response) {
+          notifyError(statusResult.tokenError || 'Session token missing or expired. Please sign in again.');
+          return;
+        }
+        const res = statusResult.response;
         const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
         if (!res.ok || !data.ok) {
-          notifyError(data.error || `Failed to update status for ${emp.name}.`);
+          notifyError(data.error || `Failed to update status for ${emp.name} (HTTP ${res.status}).`);
           return;
         }
       }
@@ -511,21 +523,18 @@ export function StaffManagementModule({
     setIsSubmitting(true);
     try {
       if (isUuid(deleteConfirmStaff.id)) {
-        const accessToken = await getAccessToken();
-        if (!accessToken) {
-          setModalError('Session token missing. Please sign in again before deleting staff.');
+        const deleteResult = await authenticatedSupabaseApiFetch('/api/staff/delete', {
+          method: 'POST',
+          body: JSON.stringify({ userId: deleteConfirmStaff.id }),
+        });
+        if (deleteResult.tokenError || !deleteResult.response) {
+          setModalError(
+            deleteResult.tokenError || 'Session token missing or expired. Please sign in again before deleting staff.'
+          );
           return;
         }
 
-        const res = await fetch('/api/staff/delete', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${accessToken}`,
-          },
-          body: JSON.stringify({ userId: deleteConfirmStaff.id }),
-        });
-
+        const res = deleteResult.response;
         const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
         if (!res.ok || !data.ok) {
           setModalError(data.error || `Failed to delete staff account (HTTP ${res.status}).`);
@@ -570,23 +579,19 @@ export function StaffManagementModule({
 
     setIsSubmitting(true);
     try {
-      const accessToken = await getAccessToken();
-      if (!accessToken) {
-        setModalError('Session token missing. Please sign in again.');
-        return;
-      }
-
-      const res = await fetch('/api/staff/reset-password', {
+      const resetResult = await authenticatedSupabaseApiFetch('/api/staff/reset-password', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${accessToken}`,
-        },
         body: JSON.stringify({
           userId: resetPasswordStaff.id,
           newPassword: resetNewPassword,
         }),
       });
+      if (resetResult.tokenError || !resetResult.response) {
+        setModalError(resetResult.tokenError || 'Session token missing or expired. Please sign in again.');
+        return;
+      }
+
+      const res = resetResult.response;
       const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
       if (!res.ok || !data.ok) {
         setModalError(data.error || `Failed to reset password (HTTP ${res.status}).`);
