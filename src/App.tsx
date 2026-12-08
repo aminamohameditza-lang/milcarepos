@@ -114,8 +114,12 @@ export default function App() {
 
   const [tenants, setTenants] = useState<Tenant[]>([]);
   const [currentTenant, setCurrentTenantState] = useState<Tenant>(getCurrentTenant());
-  const [branches, setBranches] = useState<Branch[]>([]);
-  const [currentBranchId, setCurrentBranchId] = useState<string>('all');
+  const [branches, setBranches] = useState<Branch[]>(() => getBranches(getCurrentTenant().id));
+  const [currentBranchId, setCurrentBranchId] = useState<string>(() => {
+    const curr = getCurrentTenant();
+    const bList = getBranches(curr.id);
+    return bList[0]?.id || 'b-1';
+  });
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [stockHistory, setStockHistory] = useState<StockHistoryEntry[]>([]);
@@ -123,6 +127,12 @@ export default function App() {
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
+
+  const branchProducts = products.filter(p => p.branchId === currentBranchId || !p.branchId);
+  const branchOrders = orders.filter(o => o.branchId === currentBranchId);
+  const branchExpenses = expenses.filter(ex => ex.branchId === currentBranchId);
+  const branchCustomers = customers.filter(c => c.branchId === currentBranchId || !c.branchId);
+  const branchStockHistory = stockHistory.filter(sh => sh.branchId === currentBranchId);
   const [discountRequests, setDiscountRequests] = useState<DiscountRequest[]>([]);
   const [promoCodes, setPromoCodes] = useState<PromoCode[]>([]);
   const [discountPolicy, setDiscountPolicy] = useState<DiscountPolicy>(
@@ -432,6 +442,9 @@ export default function App() {
 
     const bList = getBranches(curr.id);
     setBranches(bList);
+    if (bList.length > 0) {
+      setCurrentBranchId(bList[0].id);
+    }
 
     setUsers(getUsers(curr.id));
     setProducts(getProducts(curr.id));
@@ -935,7 +948,8 @@ export default function App() {
           {activeTab === 'crm' && (
             <CrmModule
               tenant={currentTenant}
-              customers={customers}
+              customers={branchCustomers}
+              currentBranchId={currentBranchId}
               language={language}
               onSaveCustomer={handleSaveCustomer}
             />

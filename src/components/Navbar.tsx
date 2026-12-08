@@ -187,23 +187,6 @@ export function Navbar({
                   </div>
 
                   <div className="max-h-60 overflow-y-auto space-y-1 py-1">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onBranchChange?.('all');
-                        setIsBranchMenuOpen(false);
-                      }}
-                      className={`w-full px-3 py-2 rounded-xl text-left text-xs font-bold flex items-center justify-between transition cursor-pointer ${
-                        currentBranchId === 'all'
-                          ? 'bg-[#E8F7EF] dark:bg-emerald-950/60 text-[#095B3B] dark:text-emerald-300'
-                          : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300'
-                      }`}
-                    >
-                      <span className="truncate">All Branches</span>
-                      {currentBranchId === 'all' && (
-                        <Check className="w-3.5 h-3.5 text-[#095B3B] dark:text-emerald-400 shrink-0" />
-                      )}
-                    </button>
 
                     {branches.map((b) => (
                       <button

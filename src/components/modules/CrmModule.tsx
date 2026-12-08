@@ -6,11 +6,12 @@ import { Users, Search, Plus, Phone, Mail, Award, CreditCard } from 'lucide-reac
 interface CrmModuleProps {
   tenant: Tenant;
   customers: Customer[];
+  currentBranchId: string;
   language: Language;
   onSaveCustomer: (customer: Customer) => void;
 }
 
-export function CrmModule({ tenant, customers, language, onSaveCustomer }: CrmModuleProps) {
+export function CrmModule({ tenant, customers, currentBranchId, language, onSaveCustomer }: CrmModuleProps) {
   const t = translations[language];
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -25,8 +26,9 @@ export function CrmModule({ tenant, customers, language, onSaveCustomer }: CrmMo
   const currencySymbol = tenant.currency === 'TZS' ? 'TZS ' : tenant.currency === 'KES' ? 'KES ' : '$';
 
   const tenantCustomers = customers.filter(c => 
-    c.name.toLowerCase().includes(searchQuery.toLowerCase()) || 
-    c.phone.includes(searchQuery)
+    (c.branchId === currentBranchId || !c.branchId) &&
+    (c.name.toLowerCase().includes(searchQuery.toLowerCase()) || 
+    c.phone.includes(searchQuery))
   );
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -39,6 +41,7 @@ export function CrmModule({ tenant, customers, language, onSaveCustomer }: CrmMo
     const customer: Customer = {
       id: `cust-${Date.now()}`,
       tenantId: tenant.id,
+      branchId: currentBranchId,
       name: name.trim(),
       phone: phone.trim(),
       email: email.trim(),

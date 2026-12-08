@@ -112,6 +112,7 @@ export interface Order {
 export interface Customer {
   id: string;
   tenantId: string;
+  branchId?: string;
   name: string;
   phone: string;
   email: string;

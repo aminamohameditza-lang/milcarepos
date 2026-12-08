@@ -108,9 +108,9 @@ export function seedInitialData() {
     localStorage.setItem(STORAGE_KEYS.PRODUCTS, JSON.stringify(defaultProducts));
 
     const defaultCustomers: Customer[] = [
-      { id: 'c-1', tenantId: 't-1', name: 'Zainab Mohamed', phone: '+255 784 999 888', email: 'zainab@gmail.com', category: 'retail', loyaltyPoints: 140, outstandingBalance: 0, createdAt: new Date().toISOString() },
-      { id: 'c-2', tenantId: 't-1', name: 'Hotel Sea Cliff Purchasing', phone: '+255 715 000 111', email: 'procurement@seacliff.co.tz', category: 'wholesale', loyaltyPoints: 1200, outstandingBalance: 150000, createdAt: new Date().toISOString() },
-      { id: 'c-3', tenantId: 't-2', name: 'David Miller', phone: '+254 733 444 555', email: 'david.m@outlook.com', category: 'retail', loyaltyPoints: 85, outstandingBalance: 0, createdAt: new Date().toISOString() }
+      { id: 'c-1', tenantId: 't-1', branchId: 'b-1', name: 'Zainab Mohamed', phone: '+255 784 999 888', email: 'zainab@gmail.com', category: 'retail', loyaltyPoints: 140, outstandingBalance: 0, createdAt: new Date().toISOString() },
+      { id: 'c-2', tenantId: 't-1', branchId: 'b-2', name: 'Hotel Sea Cliff Purchasing', phone: '+255 715 000 111', email: 'procurement@seacliff.co.tz', category: 'wholesale', loyaltyPoints: 1200, outstandingBalance: 150000, createdAt: new Date().toISOString() },
+      { id: 'c-3', tenantId: 't-2', branchId: 'b-3', name: 'David Miller', phone: '+254 733 444 555', email: 'david.m@outlook.com', category: 'retail', loyaltyPoints: 85, outstandingBalance: 0, createdAt: new Date().toISOString() }
     ];
     localStorage.setItem(STORAGE_KEYS.CUSTOMERS, JSON.stringify(defaultCustomers));
 
