@@ -28,7 +28,7 @@ import {
   syncPromoCodeToSupabase,
   syncDiscountPolicyToSupabase,
 } from './supabaseSync';
-import { deleteBranchInSupabase } from './supabaseSync';
+import { deleteBranchInSupabase, deleteExpenseInSupabase } from './supabaseSync';
 
 const STORAGE_KEYS = {
   TENANTS: 'bizvanguard_tenants',
@@ -487,6 +487,13 @@ export function saveExpense(expense: Expense) {
   }
   localStorage.setItem(STORAGE_KEYS.EXPENSES, JSON.stringify(all));
   syncExpenseToSupabase(expense).catch(() => undefined);
+}
+
+export function deleteExpense(expenseId: string) {
+  const all: Expense[] = JSON.parse(localStorage.getItem(STORAGE_KEYS.EXPENSES) || '[]');
+  const remaining = all.filter(ex => ex.id !== expenseId);
+  localStorage.setItem(STORAGE_KEYS.EXPENSES, JSON.stringify(remaining));
+  deleteExpenseInSupabase(expenseId).catch(() => undefined);
 }
 
 function ensureDiscountSeedData() {

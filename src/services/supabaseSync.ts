@@ -288,6 +288,17 @@ export async function syncExpenseToSupabase(expense: Expense): Promise<boolean> 
   }
 }
 
+export async function deleteExpenseInSupabase(expenseId: string): Promise<boolean> {
+  const client = getSupabaseClient();
+  if (!client) return false;
+  try {
+    const { error } = await client.from('expenses').delete().eq('id', expenseId);
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
 export async function syncDiscountRequestToSupabase(req: DiscountRequest): Promise<boolean> {
   const client = getSupabaseClient();
   if (!client) return false;

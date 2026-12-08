@@ -7,6 +7,7 @@ export interface SidebarTranslations {
   discounts: string;
   reports: string;
   branches: string;
+  expenses: string;
   crm: string;
   credit: string;
   distribution: string;
@@ -32,6 +33,7 @@ export const SIDEBAR_TRANSLATIONS: Record<Language, SidebarTranslations> = {
     discounts: 'Discount Approvals',
     reports: 'Reports',
     branches: 'Branches',
+    expenses: 'Expense Ledger',
     crm: 'Customers',
     credit: 'Credit / Deni',
     distribution: 'Distribution & Suppliers',
@@ -55,6 +57,7 @@ export const SIDEBAR_TRANSLATIONS: Record<Language, SidebarTranslations> = {
     discounts: 'Idhini za Punguzo',
     reports: 'Ripoti',
     branches: 'Matawi',
+    expenses: 'Matumizi ya Biashara',
     crm: 'Wateja',
     credit: 'Mikopo na Madeni',
     distribution: 'Usambazaji na Wasambazaji',

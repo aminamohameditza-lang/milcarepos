@@ -20,6 +20,7 @@ import {
   ShieldAlert,
   BarChart2,
   Cpu,
+  Receipt,
   LogOut, 
   X 
 } from 'lucide-react';
@@ -83,6 +84,7 @@ export function Sidebar({
     { id: 'discounts', label: tSidebar.discounts, icon: Percent, badge: pendingDiscountsCount > 0 ? pendingDiscountsCount.toString() : undefined, roles: ['owner', 'admin', 'manager', 'super administrator'] },
     { id: 'reports', label: tSidebar.reports, icon: BarChart2, roles: ['owner', 'admin', 'accountant', 'manager', 'super administrator'] },
     { id: 'branches', label: tSidebar.branches, icon: Building, badge: branches.length.toString(), roles: ['owner', 'admin', 'manager', 'super administrator'] },
+    { id: 'expenses', label: tSidebar.expenses, icon: Receipt, roles: ['owner', 'admin', 'accountant', 'manager', 'super administrator'] },
     { id: 'crm', label: tSidebar.crm, icon: Users, roles: ['owner', 'admin', 'manager', 'sales person', 'super administrator'] },
     { id: 'credit', label: tSidebar.credit, icon: CreditCard, roles: ['owner', 'admin', 'accountant', 'super administrator'] },
     { id: 'distribution', label: tSidebar.distribution, icon: Truck, roles: ['owner', 'admin', 'super administrator'] },
